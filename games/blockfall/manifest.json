@@ -1,0 +1,8 @@
+{
+  "name": "blockfall",
+  "title": "Blockfall",
+  "description": "Falling-block versus for 2-8 players. Clear lines, send garbage, outlast everyone.",
+  "players": "1-8",
+  "port": 8201,
+  "color": "#36c5f0"
+}
