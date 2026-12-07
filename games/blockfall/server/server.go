@@ -82,9 +82,10 @@ type Result struct {
 }
 
 type meta struct {
-	Host      string   `json:"host"`
-	Countdown float64  `json:"countdown"` // seconds until start, 0 = none
-	Results   []Result `json:"results,omitempty"`
+	Host      string       `json:"host"`
+	Countdown float64      `json:"countdown"` // seconds until start, 0 = none
+	Results   []Result     `json:"results,omitempty"`
+	Slots     []slotRecord `json:"slots,omitempty"` // players of the running match, by rollback slot
 }
 
 type versus struct {
@@ -95,6 +96,7 @@ type versus struct {
 	countAt   time.Time // zero = no countdown
 	meta      meta
 	lastShown int
+	abandoned bool // everyone left mid-match: don't rate it
 }
 
 func (v *versus) Init(r *game.Room) {
@@ -110,7 +112,8 @@ func (v *versus) OnJoin(r *game.Room, p *game.Player) error {
 	if v.meta.Host == "" {
 		v.meta.Host = p.ID
 	}
-	v.updateCountdown(r)
+	// OnJoin runs before p is added; re-evaluate once the join completes.
+	go r.Do(func() { v.updateCountdown(r) })
 	return nil
 }
 
@@ -122,6 +125,7 @@ func (v *versus) OnLeave(r *game.Room, p *game.Player) {
 		}
 	}
 	if r.Phase == "playing" && len(r.Players()) == 0 {
+		v.abandoned = true
 		v.finish(r)
 		return
 	}
@@ -210,6 +214,8 @@ func (v *versus) start(r *game.Room) {
 		v.slots = append(v.slots, slotRecord{p.ID, p.Name})
 	}
 	v.started = time.Now()
+	v.abandoned = false
+	v.meta.Slots = v.slots
 	v.meta.Results = nil
 	v.meta.Countdown = 0
 	r.Phase, r.Open = "playing", false
@@ -249,7 +255,7 @@ func (v *versus) finish(r *game.Room) {
 		}
 		results[i] = Result{Slot: i, ID: s.ID, Name: s.Name, Place: place, Lines: b.Lines, Sent: b.Sent}
 	}
-	if len(results) >= 2 {
+	if len(results) >= 2 && !v.abandoned {
 		if err := recordMatch(v.db, v.started, m, results); err != nil {
 			r.Server().Log().Error("record match", "err", err)
 		}
@@ -257,6 +263,7 @@ func (v *versus) finish(r *game.Room) {
 	r.StopRollback(map[string]any{"results": results, "frame": m.Frame})
 	r.DisableStateSync()
 	v.meta.Results = results
+	v.meta.Slots = nil
 	r.Phase = "results"
 	for _, p := range r.Players() {
 		p.Ready = false

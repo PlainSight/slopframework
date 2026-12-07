@@ -1,0 +1,15 @@
+{
+  "name": "slopframework-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "slopframework browser library (raw WebGL2, immediate-mode UI, multiplayer networking)",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc -p jsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
