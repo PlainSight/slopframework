@@ -10,6 +10,9 @@ export const OP = Object.freeze({
   INPUT: 0x21,
   INPUT_ACK: 0x22,
   USER: 0x30,
+  LS_CMD: 0x40,
+  LS_TURN: 0x41,
+  LS_HASH: 0x42,
 });
 
 /** Set by the server on a rollback slot whose player left. */

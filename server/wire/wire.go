@@ -18,6 +18,9 @@ const (
 	OpInput    byte = 0x21 // client -> server: predicted-input stream
 	OpInputAck byte = 0x22 // server -> client: last input applied (sent before each SNAPSHOT)
 	OpUser     byte = 0x30
+	OpLSCmd    byte = 0x40 // client -> server: one lockstep command (rest of frame)
+	OpLSTurn   byte = 0x41 // server -> client: u32 turn, u8 n, n × (u8 slot, varu len, bytes)
+	OpLSHash   byte = 0x42 // client -> server: u32 turn, u32 state hash
 )
 
 // ProtocolVersion is sent by clients in the hello message.

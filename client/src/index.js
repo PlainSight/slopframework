@@ -29,3 +29,4 @@ export { BinaryWriter, BinaryReader, OP, INPUT_FORFEIT, decodeInputHistory } fro
 export { RollbackSession } from './net/rollback.js';
 export { SnapshotBuffer } from './net/statesync.js';
 export { InputPredictor, CorrectionSmoother } from './net/predict.js';
+export { LockstepSession, LocalLockstep } from './net/lockstep.js';

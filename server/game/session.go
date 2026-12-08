@@ -159,7 +159,7 @@ func (s *Session) handleBinary(data []byte) {
 		return
 	}
 	switch data[0] {
-	case wire.OpRBInput, wire.OpRelay, wire.OpUser, wire.OpInput:
+	case wire.OpRBInput, wire.OpRelay, wire.OpUser, wire.OpInput, wire.OpLSCmd, wire.OpLSHash:
 		cp := append([]byte(nil), data...)
 		r.deliverBinary(s, cp)
 	}

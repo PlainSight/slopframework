@@ -109,6 +109,7 @@ type Room struct {
 	rb    *rollback
 	ss    *stateSync
 	iq    *inputQueue
+	ls    *lockstep
 	relay bool
 
 	sum RoomSummary // guarded by srv.mu
@@ -232,6 +233,9 @@ func (r *Room) doTick() {
 	}
 	if r.rb != nil && r.tick >= r.rb.startTick {
 		r.rb.step(r)
+	}
+	if r.ls != nil && r.tick >= r.ls.startTick {
+		r.ls.step(r)
 	}
 	if r.ss != nil && r.tick%uint64(r.ss.every) == 0 {
 		r.ss.send(r)
@@ -428,6 +432,9 @@ func (r *Room) join(s *Session, spectate bool) (RoomInfo, error) {
 		if spectate && r.rb != nil {
 			r.rb.addSpectator(r, p)
 		}
+		if spectate && r.ls != nil {
+			p.Session.SendEvent("ls.start", r.ls.startMsg(r, -1, true))
+		}
 		if h, ok := r.handler.(JoinedHandler); ok {
 			h.OnJoined(r, p)
 		}
@@ -488,6 +495,9 @@ func (r *Room) removeSession(s *Session) {
 	if r.iq != nil {
 		delete(r.iq.players, gone)
 	}
+	if r.ls != nil {
+		r.ls.leave(gone)
+	}
 	if h, ok := r.handler.(LeaveHandler); ok {
 		h.OnLeave(r, gone)
 	}
@@ -545,6 +555,14 @@ func (r *Room) deliverBinary(s *Session, data []byte) {
 		case wire.OpInput:
 			if r.iq != nil {
 				r.iq.receive(p, data[1:])
+			}
+		case wire.OpLSCmd:
+			if r.ls != nil {
+				r.ls.cmd(p, data[1:])
+			}
+		case wire.OpLSHash:
+			if r.ls != nil {
+				r.ls.hash(r, p, data[1:])
 			}
 		case wire.OpRelay:
 			if r.relay {
