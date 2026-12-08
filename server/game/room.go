@@ -15,7 +15,7 @@ import (
 // the room is created; use it to configure the room (tick rate, RPCs...).
 //
 // Optional interfaces a handler may also implement:
-// JoinHandler, LeaveHandler, TickHandler, MessageHandler, BinaryHandler,
+// JoinHandler, JoinedHandler, LeaveHandler, TickHandler, MessageHandler, BinaryHandler,
 // FrameHandler, CloseHandler.
 type RoomHandler interface {
 	Init(r *Room)
@@ -25,6 +25,12 @@ type RoomHandler interface {
 // Spectators are not passed through OnJoin.
 type JoinHandler interface {
 	OnJoin(r *Room, p *Player) error
+}
+
+// JoinedHandler is told after a player or spectator has been added (the room
+// update has not been published yet; Players() includes p).
+type JoinedHandler interface {
+	OnJoined(r *Room, p *Player)
 }
 
 // LeaveHandler is told after a player or spectator has left.
@@ -418,6 +424,12 @@ func (r *Room) join(s *Session, spectate bool) (RoomInfo, error) {
 			sort.Slice(r.players, func(i, j int) bool { return r.players[i].Slot < r.players[j].Slot })
 		}
 		s.room.Store(r)
+		if spectate && r.rb != nil {
+			r.rb.addSpectator(r, p)
+		}
+		if h, ok := r.handler.(JoinedHandler); ok {
+			h.OnJoined(r, p)
+		}
 		r.Publish()
 		ch <- res{info: r.info()}
 	})

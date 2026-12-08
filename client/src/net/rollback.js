@@ -1,4 +1,4 @@
-import { BinaryReader, BinaryWriter, OP, INPUT_FORFEIT } from './codec.js';
+import { BinaryReader, BinaryWriter, OP, INPUT_FORFEIT, decodeInputHistory } from './codec.js';
 import { Emitter } from '../core/events.js';
 
 /**
@@ -14,14 +14,25 @@ import { Emitter } from '../core/events.js';
 
 /**
  * @typedef {{startAt: number, tickRate: number, slot: number,
- *   slots: {slot: number, id: string, name: string}[], params: any}} RollbackStart
+ *   slots: {slot: number, id: string, name: string}[], params: any,
+ *   history?: string, historyFrames?: number}} RollbackStart
+ * `history` (base64, run-length encoded) is sent to spectators who join a
+ * session mid-way when the server enables RollbackConfig.Spectators.
  */
 
 /**
  * Client half of the server-clocked rollback model (see docs/DESIGN.md).
  *
- * Usage: on the "rb.start" event create a session, then call
- * `session.update(localInputBits)` every render frame and draw `session.state`.
+ * Usage: on the "rb.start" event create a session (synchronously, so no
+ * frames are missed), then call `session.update(localInputBits)` every render
+ * frame and draw `session.state`.
+ *
+ * Spectators (slot -1) simulate the confirmed input stream. When joining
+ * mid-match they first replay the history; `catchingUp` is true meanwhile.
+ *
+ * `inputDelay` (frames) applies local input that many frames later. Inputs
+ * then reach the server earlier, so the session runs less far ahead and
+ * mispredicts less: 1-2 frames is typical for fighting games.
  *
  * Events: "desync" ({frame, local, server}), "end" (result)
  *
@@ -32,9 +43,9 @@ export class RollbackSession extends Emitter {
    * @param {import('./connection.js').GameClient} client
    * @param {RollbackSim<S>} sim
    * @param {RollbackStart} start
-   * @param {{maxPredict?: number, redundancy?: number, targetSlack?: number}} [opts]
+   * @param {{maxPredict?: number, redundancy?: number, targetSlack?: number, inputDelay?: number, catchUpPerFrame?: number}} [opts]
    */
-  constructor(client, sim, start, { maxPredict = 45, redundancy = 8, targetSlack = 2 } = {}) {
+  constructor(client, sim, start, { maxPredict = 45, redundancy = 8, targetSlack = 2, inputDelay = 0, catchUpPerFrame = 1200 } = {}) {
     super();
     this.client = client;
     this.sim = sim;
@@ -47,6 +58,8 @@ export class RollbackSession extends Emitter {
     this.maxPredict = maxPredict;
     this.redundancy = redundancy;
     this.targetSlack = targetSlack;
+    this.inputDelay = Math.max(0, inputDelay | 0);
+    this.catchUpPerFrame = catchUpPerFrame;
 
     /** State after `confirmed` canonical frames. */
     this.confirmedState = sim.init(start.params);
@@ -68,6 +81,11 @@ export class RollbackSession extends Emitter {
     this._future = new Map();
     /** @type {Map<number, number>} server hashes awaiting comparison */
     this._hashes = new Map();
+    for (let f = 0; f < this.inputDelay; f++) this._local.set(f, 0);
+    if (start.history) {
+      const hist = decodeInputHistory(start.history, this.n);
+      for (let f = 0; f < hist.length; f++) this._future.set(f, hist[f]);
+    }
 
     /** Smoothed slack (frames our input arrived early), for display. */
     this.slack = targetSlack;
@@ -96,20 +114,23 @@ export class RollbackSession extends Emitter {
   /** True once frame 0 has been reached locally. */
   get started() { return this.frame > 0; }
 
+  /** True while a late-joining spectator is replaying history. */
+  get catchingUp() { return this._future.size > this.catchUpPerFrame; }
+
   /**
    * Advance local frames that are due, send inputs, and update `state`.
    * @param {number} input local input bitmask for any frames simulated now
    */
   update(input) {
     if (this.ended) return;
-    if (this.slot < 0) { this._resim(); return; } // spectator: confirmed only
+    if (this.slot < 0) { this._drain(this.catchUpPerFrame); this._resim(); return; } // spectator: confirmed only
     input >>>= 0;
     const target = Math.floor(this.serverFrame() + this.lead);
     let added = 0;
     const budget = target - this.frame > 30 ? 240 : 8;
     while (this.frame < target && added < budget) {
       if (this.frame - this.confirmed >= this.maxPredict) { this.stats.stalls++; break; }
-      this._local.set(this.frame, input);
+      this._local.set(this.frame + this.inputDelay, input);
       this._lastLocal = input;
       this.frame++;
       added++;
@@ -119,12 +140,13 @@ export class RollbackSession extends Emitter {
   }
 
   _sendInputs() {
-    const first = Math.max(this.confirmed, this.frame - this.redundancy);
-    const count = this.frame - first;
+    const end = this.frame + this.inputDelay;
+    const first = Math.max(this.confirmed, end - this.redundancy);
+    const count = end - first;
     if (count <= 0) return;
     const w = new BinaryWriter(6 + count * 4);
     w.u8(OP.RB_INPUT).u32(first).u8(count);
-    for (let f = first; f < this.frame; f++) w.u32(this._local.get(f) ?? this._lastLocal);
+    for (let f = first; f < end; f++) w.u32(this._local.get(f) ?? this._lastLocal);
     this.client.sendRaw(w.finish());
   }
 
@@ -173,7 +195,15 @@ export class RollbackSession extends Emitter {
 
     if (f < this.confirmed) return;
     this._future.set(f, inputs);
-    while (this._future.has(this.confirmed)) {
+    this._drain(this.slot < 0 ? this.catchUpPerFrame : Infinity);
+    if (this.frame < this.confirmed) this.frame = this.confirmed;
+  }
+
+  /** Apply queued canonical frames in order (at most `max`). @param {number} max */
+  _drain(max) {
+    let n = 0;
+    while (n < max && this._future.has(this.confirmed)) {
+      n++;
       const ins = /** @type {number[]} */ (this._future.get(this.confirmed));
       this._future.delete(this.confirmed);
       this.sim.step(this.confirmedState, ins);

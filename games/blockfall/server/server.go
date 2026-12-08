@@ -1,11 +1,11 @@
 // Package server is the Blockfall game server: lobby + versus rooms using the
-// rollback relay, spectators via state sync, ratings in SQLite.
+// rollback relay, spectators via state sync, ratings in SQLite. The match
+// flow (host, ready, countdowns, results) comes from game.Lobby.
 package server
 
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -82,117 +82,40 @@ type Result struct {
 }
 
 type meta struct {
-	Host      string       `json:"host"`
-	Countdown float64      `json:"countdown"` // seconds until start, 0 = none
-	Results   []Result     `json:"results,omitempty"`
-	Slots     []slotRecord `json:"slots,omitempty"` // players of the running match, by rollback slot
+	game.LobbyMeta
+	Results []Result     `json:"results,omitempty"`
+	Slots   []slotRecord `json:"slots,omitempty"` // players of the running match, by rollback slot
 }
 
 type versus struct {
+	*game.Lobby
 	db        *store.DB
 	match     *sim.Match
 	slots     []slotRecord
 	started   time.Time
-	countAt   time.Time // zero = no countdown
 	meta      meta
-	lastShown int
 	abandoned bool // everyone left mid-match: don't rate it
 }
 
 func (v *versus) Init(r *game.Room) {
 	r.SetTickRate(TickRate)
-	r.Phase = "lobby"
+	v.Lobby = game.NewLobby(game.LobbyConfig{
+		MinPlayers:      2,
+		MinHostStart:    1,
+		ReadyCountdown:  ReadyCountdown,
+		AutoCountdown:   QuickCountdown,
+		ResultsDuration: ResultsDuration,
+		OnStart:         v.start,
+	}, &v.meta.LobbyMeta)
+	v.Lobby.Init(r)
 	r.Meta = &v.meta
 }
 
-func (v *versus) OnJoin(r *game.Room, p *game.Player) error {
-	if r.Phase != "lobby" {
-		return errors.New("match in progress")
-	}
-	if v.meta.Host == "" {
-		v.meta.Host = p.ID
-	}
-	// OnJoin runs before p is added; re-evaluate once the join completes.
-	go r.Do(func() { v.updateCountdown(r) })
-	return nil
-}
-
 func (v *versus) OnLeave(r *game.Room, p *game.Player) {
-	if v.meta.Host == p.ID {
-		v.meta.Host = ""
-		if ps := r.Players(); len(ps) > 0 {
-			v.meta.Host = ps[0].ID
-		}
-	}
-	if r.Phase == "playing" && len(r.Players()) == 0 {
+	v.Lobby.OnLeave(r, p)
+	if r.Phase == game.PhasePlaying && len(r.Players()) == 0 {
 		v.abandoned = true
 		v.finish(r)
-		return
-	}
-	v.updateCountdown(r)
-}
-
-func (v *versus) OnMessage(r *game.Room, p *game.Player, event string, data json.RawMessage) {
-	if r.Phase != "lobby" || p.Spectator {
-		return
-	}
-	switch event {
-	case "ready":
-		var d struct{ Ready bool }
-		json.Unmarshal(data, &d)
-		p.Ready = d.Ready
-		v.updateCountdown(r)
-		r.Publish()
-	case "start":
-		if p.ID == v.meta.Host && len(r.Players()) >= 1 {
-			v.countAt = time.Now().Add(ReadyCountdown)
-			v.publishCountdown(r)
-		}
-	}
-}
-
-// updateCountdown starts/stops the automatic countdown.
-func (v *versus) updateCountdown(r *game.Room) {
-	ps := r.Players()
-	allReady := len(ps) >= 2
-	for _, p := range ps {
-		allReady = allReady && p.Ready
-	}
-	switch {
-	case len(ps) < 2:
-		v.countAt = time.Time{}
-	case allReady:
-		if v.countAt.IsZero() || time.Until(v.countAt) > ReadyCountdown {
-			v.countAt = time.Now().Add(ReadyCountdown)
-		}
-	case !r.Private && v.countAt.IsZero():
-		v.countAt = time.Now().Add(QuickCountdown)
-	}
-	v.publishCountdown(r)
-}
-
-func (v *versus) publishCountdown(r *game.Room) {
-	if v.countAt.IsZero() {
-		v.meta.Countdown = 0
-	} else {
-		v.meta.Countdown = time.Until(v.countAt).Seconds()
-	}
-	r.Publish()
-}
-
-func (v *versus) OnTick(r *game.Room, tick uint64) {
-	if r.Phase != "lobby" || v.countAt.IsZero() {
-		return
-	}
-	left := time.Until(v.countAt)
-	if left <= 0 {
-		v.countAt = time.Time{}
-		v.start(r)
-		return
-	}
-	if s := int(left.Seconds()); s != v.lastShown {
-		v.lastShown = s
-		v.publishCountdown(r)
 	}
 }
 
@@ -217,9 +140,6 @@ func (v *versus) start(r *game.Room) {
 	v.abandoned = false
 	v.meta.Slots = v.slots
 	v.meta.Results = nil
-	v.meta.Countdown = 0
-	r.Phase, r.Open = "playing", false
-	r.Publish()
 	m := v.match
 	r.StartRollback(game.RollbackConfig{
 		Delay:     500 * time.Millisecond,
@@ -264,15 +184,7 @@ func (v *versus) finish(r *game.Room) {
 	r.DisableStateSync()
 	v.meta.Results = results
 	v.meta.Slots = nil
-	r.Phase = "results"
-	for _, p := range r.Players() {
-		p.Ready = false
-	}
-	r.Publish()
-	r.After(ResultsDuration, func() {
-		r.Phase, r.Open = "lobby", true
-		v.updateCountdown(r)
-	})
+	v.Lobby.Finish(r)
 }
 
 // EncodeSnapshot serialises the match for spectators (decoded by sim.js decodeSnapshot).

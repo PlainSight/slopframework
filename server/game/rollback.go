@@ -1,6 +1,7 @@
 package game
 
 import (
+	"encoding/base64"
 	"time"
 
 	"github.com/plainsight/slopframework/server/wire"
@@ -16,6 +17,11 @@ type RollbackConfig struct {
 	Hash func() uint32
 	// Params is game data sent to every client in rb.start (seed, mode...).
 	Params any
+	// Spectators streams canonical frames (and hashes) to spectators, who
+	// simulate the match themselves. The server keeps the full input history
+	// and sends it in rb.start to spectators who join mid-match, so no
+	// game-specific snapshot code is needed.
+	Spectators bool
 }
 
 const rbRing = 256
@@ -37,6 +43,14 @@ type rollback struct {
 	slots     []*rbSlot
 	cfg       RollbackConfig
 	buf       []uint32
+	history   []uint32 // n inputs per finalised frame (only with cfg.Spectators)
+	infos     any
+}
+
+type rbSlotInfo struct {
+	Slot int    `json:"slot"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // RollbackSlot returns the rollback slot index of p in the running session, or -1.
@@ -69,29 +83,70 @@ func (r *Room) StartRollback(cfg RollbackConfig) {
 	}
 	delayTicks := uint64(cfg.Delay / r.tickDur)
 	rb := &rollback{startTick: r.tick + 1 + delayTicks, cfg: cfg}
-	type slotInfo struct {
-		Slot int    `json:"slot"`
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	infos := []slotInfo{}
+	infos := []rbSlotInfo{}
 	for i, p := range r.players {
 		rb.slots = append(rb.slots, &rbSlot{player: p, latest: -1})
-		infos = append(infos, slotInfo{i, p.ID, p.Name})
+		infos = append(infos, rbSlotInfo{i, p.ID, p.Name})
 	}
+	rb.infos = infos
 	rb.buf = make([]uint32, len(rb.slots))
 	r.rb = rb
-	startAt := r.TickTime(rb.startTick)
 	for i, s := range rb.slots {
-		s.player.Session.SendEvent("rb.start", map[string]any{
-			"startAt": startAt, "tickRate": r.tickRate, "slot": i, "slots": infos, "params": cfg.Params,
-		})
+		s.player.Session.SendEvent("rb.start", rb.startMsg(r, i, false))
 	}
 	for _, p := range r.spectators {
-		p.Session.SendEvent("rb.start", map[string]any{
-			"startAt": startAt, "tickRate": r.tickRate, "slot": -1, "slots": infos, "params": cfg.Params,
-		})
+		p.Session.SendEvent("rb.start", rb.startMsg(r, -1, false))
 	}
+}
+
+func (rb *rollback) startMsg(r *Room, slot int, withHistory bool) map[string]any {
+	m := map[string]any{
+		"startAt": r.TickTime(rb.startTick), "tickRate": r.tickRate, "slot": slot,
+		"slots": rb.infos, "params": rb.cfg.Params,
+	}
+	if withHistory {
+		m["history"] = base64.StdEncoding.EncodeToString(EncodeInputHistory(rb.history, len(rb.slots)))
+		m["historyFrames"] = len(rb.history) / max(1, len(rb.slots))
+	}
+	return m
+}
+
+// addSpectator sends a late-joining spectator the session start (and the
+// input history when spectators are streamed).
+func (rb *rollback) addSpectator(r *Room, p *Player) {
+	p.Session.SendEvent("rb.start", rb.startMsg(r, -1, rb.cfg.Spectators))
+}
+
+// EncodeInputHistory run-length encodes frames of n inputs each:
+// repeated (VarU runLength, n × VarU input). Decoded by codec.js decodeInputHistory.
+func EncodeInputHistory(history []uint32, n int) []byte {
+	w := wire.NewWriter(64)
+	if n == 0 {
+		return w.B
+	}
+	frames := len(history) / n
+	for f := 0; f < frames; {
+		row := history[f*n : f*n+n]
+		run := 1
+		for f+run < frames && equalInputs(history[(f+run)*n:(f+run)*n+n], row) {
+			run++
+		}
+		w.VarU(uint64(run))
+		for _, v := range row {
+			w.VarU(uint64(v))
+		}
+		f += run
+	}
+	return w.B
+}
+
+func equalInputs(a, b []uint32) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // StopRollback ends the session and broadcasts rb.end with result.
@@ -162,6 +217,22 @@ func (rb *rollback) step(r *Room) {
 		rb.buf[i] = in
 	}
 	n := len(rb.slots)
+	if rb.cfg.Spectators {
+		rb.history = append(rb.history, rb.buf...)
+		if len(r.spectators) > 0 {
+			w := wire.NewWriter(8 + 4*n)
+			w.U8(wire.OpRBFrame)
+			w.U32(f)
+			w.I16(0)
+			w.U8(uint8(n))
+			for _, in := range rb.buf {
+				w.U32(in)
+			}
+			for _, p := range r.spectators {
+				p.Session.SendBinary(w.B)
+			}
+		}
+	}
 	for _, s := range rb.slots {
 		if s.forfeit {
 			continue
@@ -198,6 +269,11 @@ func (rb *rollback) step(r *Room) {
 		for _, s := range rb.slots {
 			if !s.forfeit {
 				s.player.Session.SendBinary(w.B)
+			}
+		}
+		if rb.cfg.Spectators {
+			for _, p := range r.spectators {
+				p.Session.SendBinary(w.B)
 			}
 		}
 	}

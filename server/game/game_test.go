@@ -46,6 +46,8 @@ type tclient struct {
 	text chan map[string]any
 	bin  chan []byte
 	id   int
+	// events skipped while an rpc waited for its reply; expect checks them first
+	stash []map[string]any
 }
 
 func dial(t *testing.T, url string, priv ed25519.PrivateKey, sub string) *tclient {
@@ -83,10 +85,17 @@ func (c *tclient) send(v any) {
 }
 
 func (c *tclient) expect(t, e string) map[string]any {
+	match := func(m map[string]any) bool { return (t == "" || m["t"] == t) && (e == "" || m["e"] == e) }
+	for i, m := range c.stash {
+		if match(m) {
+			c.stash = append(c.stash[:i], c.stash[i+1:]...)
+			return m
+		}
+	}
 	for {
 		select {
 		case m := <-c.text:
-			if m["t"] == t && (e == "" || m["e"] == e) {
+			if (t == "" || m["t"] == t) && (e == "" || m["e"] == e) {
 				return m
 			}
 		case <-c.ctx.Done():
@@ -99,9 +108,14 @@ func (c *tclient) rpc(m string, a any) map[string]any {
 	c.id++
 	c.send(map[string]any{"t": "rpc", "id": c.id, "m": m, "a": a})
 	for {
-		r := c.expect("res", "")
-		if int(r["id"].(float64)) == c.id {
-			return r
+		select {
+		case m := <-c.text:
+			if m["t"] == "res" && int(m["id"].(float64)) == c.id {
+				return m
+			}
+			c.stash = append(c.stash, m)
+		case <-c.ctx.Done():
+			c.t.Fatalf("timeout waiting for rpc %s", m)
 		}
 	}
 }

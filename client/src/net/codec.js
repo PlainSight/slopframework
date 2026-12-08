@@ -92,3 +92,23 @@ export class BinaryReader {
   }
   rest() { return this.bytes(this.remaining); }
 }
+
+/**
+ * Decode a run-length encoded input history (server: game.EncodeInputHistory).
+ * @param {Uint8Array|string} data bytes or base64
+ * @param {number} n inputs per frame
+ * @returns {number[][]} one array of n inputs per frame
+ */
+export function decodeInputHistory(data, n) {
+  const bytes = typeof data === 'string' ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : data;
+  const r = new BinaryReader(bytes);
+  /** @type {number[][]} */
+  const out = [];
+  while (r.remaining > 0) {
+    const run = r.varu();
+    const row = new Array(n);
+    for (let i = 0; i < n; i++) row[i] = r.varu() >>> 0;
+    for (let k = 0; k < run; k++) out.push(row);
+  }
+  return out;
+}
