@@ -2,10 +2,13 @@
 
 A small foundation for browser games that need graphics and multiplayer without a framework's weight:
 
-- **Client library** (`client/src`, plain ES modules + JSDoc, no build step): raw WebGL 2D batcher and instanced 3D renderer, runtime font atlas, immediate-mode WebGL UI (menus, text fields, keyboard/gamepad navigation), input bindings, WebAudio, and networking: **RPC**, **relay**, **state sync** (snapshot interpolation) and **rollback** (server-clocked, deterministic).
-- **Go game-server library** (`server/game`): actor-model match rooms over WebSockets with the same three modes, plus per-game SQLite storage (`server/store`, pure Go).
+- **Client library** (`client/src`, plain ES modules + JSDoc, no build step): raw WebGL 2D batcher and instanced 3D renderer (with a `MeshBuilder` for low-poly geometry), runtime font atlas, a pixel-art toolkit (`PixelView` low-res canvas, built-in bitmap font, chunky `pixelTheme`), immediate-mode WebGL UI (menus, text fields, keyboard/gamepad navigation), input bindings, WebAudio, and networking: **RPC**, **relay**, **state sync** (snapshot interpolation, plus client-side prediction with `InputPredictor`) and **rollback** (server-clocked, deterministic, with input delay and spectators).
+- **Go game-server library** (`server/game`): actor-model match rooms over WebSockets with the same modes, a reusable `Lobby` (host, ready-up, countdowns, results), per-player input queues for predicted games, Glicko-2 ratings and leaderboards (`server/rating`), and per-game SQLite storage (`server/store`, pure Go).
 - **Identity server** (`identity`, `cmd/identity`): a long-lived guest cookie gives every visitor an id and a name; players can optionally claim the account with a username and password. Game servers trust short-lived Ed25519 JWTs.
-- **Blockfall** (`games/blockfall`): the reference game. A 1–8 player falling-block versus game with garbage, a solo mode, spectating, a leaderboard and Glicko-2 ratings. The simulation exists twice, in Go (authoritative) and JS (prediction), kept identical by cross-language test vectors.
+- **Three games** that exercise the library. Each one's simulation exists in Go (authoritative) and JS (client), kept identical by cross-language test vectors:
+  - **Blockfall** (`games/blockfall`): 1–8 player falling-block versus with garbage, solo mode, spectating and ratings. Rollback.
+  - **Brawlbit** (`games/brawlbit`): a 1v1 pixel-art fighting game at 60 fps with rollback netcode, three original fighters, specials, combos, a CPU opponent, local versus, training mode and chunky pixel menus.
+  - **Kartwheel** (`games/kartwheel`): low-poly 3D kart racing for up to six, with bots, drifting, items and boost pads. Server-authoritative state sync with client-side prediction.
 
 Design decisions and the wire protocol are in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -29,7 +32,7 @@ go test ./...
 cd client && npm install && npm test && npm run typecheck
 ```
 
-`go test ./games/blockfall/sim -update` regenerates the vectors that the JS sim test replays.
+`go test ./games/<name>/sim -update` regenerates the vectors that the JS sim tests replay (Blockfall, Brawlbit and Kartwheel).
 
 ## Deploy (one VM)
 
@@ -62,10 +65,13 @@ Pages use relative paths (`../lib/slop/index.js`), and the library finds the ide
 ## Adding a game
 
 1. Create `games/<name>/manifest.json` (name, title, description, players, a unique port) and `games/<name>/client/index.html`.
-2. If it needs a server, create `cmd/<name>/main.go` using `server/game`: define a room kind, pick relay, state sync or rollback, and register RPCs.
+2. If it needs a server, create `cmd/<name>/main.go` using `server/game`, and register it in `cmd/dev/main.go`. Define a room kind, embed `game.Lobby` for the usual lobby → match → results flow, and pick a networking mode:
+   - **rollback** for fast, deterministic games with few players (fighting, versus puzzles);
+   - **state sync + input queue** for server-authoritative games where clients predict their own entity (racing, action);
+   - **relay** or plain room messages for everything else.
 3. On the client, use `createApp` for the canvas, loop, input and UI, `identity()` to get a token, and `GameClient` to connect to `/games/<name>/ws`.
 
-`games/blockfall` shows all of these pieces working together.
+The three games show these combinations: Blockfall and Brawlbit use rollback, Kartwheel uses prediction, and all three use `Lobby` and `server/rating`.
 
 ## Layout
 
@@ -74,7 +80,7 @@ client/src/       JS library (core, gfx, ui, input, audio, net)
 server/           Go library: game (rooms, sessions, modes), store, auth, wire
 identity/         identity service
 games/<name>/     manifest, client files, server logic
-cmd/              binaries: identity, blockfall, dev (all-in-one), genconf
+cmd/              binaries: identity, one per game, dev (all-in-one), genconf
 web/              directory page
 deploy/           nginx config and build/deploy/start scripts
 ```

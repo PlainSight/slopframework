@@ -46,22 +46,23 @@ client/            JS library (served at /games/lib/slop/)
   src/ui           immediate-mode UI, theme, hidden text input, account widget
   src/input        keyboard / pointer / gamepad + action bindings
   src/audio        WebAudio wrapper
-  src/net          identity, connection, codec, state sync, rollback
+  src/net          identity, connection, codec, state sync, prediction, rollback
   test/            node --test unit tests
 server/            Go game-server library
   auth/            Ed25519 JWT sign/verify
   store/           SQLite open/migrate/KV helpers
   wire/            binary codec + protocol constants
-  game/            server, sessions, rooms, RPC, rollback relay, state sync, relay
+  game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
+  rating/          Glicko-2 ratings and leaderboards
 identity/          identity service (package) — cmd/identity is the binary
-games/blockfall/
+games/<name>/      blockfall, brawlbit, kartwheel
   manifest.json
   client/          static game files
-  sim/             Go simulation (authoritative)
+  sim/             Go simulation (authoritative) + test vectors
   server/          Go game server (package + main in cmd)
 cmd/
   identity/        identity server binary
-  blockfall/       Blockfall server binary
+  <game>/          one server binary per game
   dev/             all-in-one local dev server (identity + games + static)
 web/               directory page
 deploy/            nginx config, build/deploy/start/stop scripts
@@ -115,6 +116,8 @@ Binary frames start with an opcode byte. All integers are little-endian.
 | `0x11` RB_FRAME | s→c | `op, u32 frame, i16 slack, u8 n, n × u32 input` |
 | `0x12` RB_HASH | s→c | `op, u32 frame, u32 hash` |
 | `0x20` SNAPSHOT | s→c | `op, u32 tick, payload…` |
+| `0x21` INPUT | c→s | `op, u32 firstSeq, u8 count, count × varu input` (redundant window) |
+| `0x22` INPUT_ACK | s→c | `op, u32 lastAppliedSeq` (sent just before each SNAPSHOT) |
 | `0x30` USER | both | `op, u16 type, payload…` |
 
 Built-in RPCs: `room.create {kind, private}`, `room.join {code}`, `room.quick {kind}`,
@@ -151,8 +154,47 @@ The server never waits for a slow client:
 6. A disconnected slot gets the `FORFEIT` bit (1<<31) so every simulation removes
    that player deterministically.
 
+Spectators (`RollbackConfig.Spectators`) receive the same `RB_FRAME`/`RB_HASH`
+stream; one who joins mid-match gets the input history so far in `rb.start`
+(`history`, run-length encoded) and fast-forwards through it a chunk per frame.
+`RollbackSession` takes `inputDelay` (frames): each local input is scheduled
+that many frames ahead, which trades a little latency for far fewer rollbacks.
+
 The simulation contract for JS is `{init(params), step(state, inputs, frame), clone(state), hash(state)}`.
 Inputs are `u32` bitmasks. Games with analog input pack them into the 32 bits.
+
+### Prediction (state sync + input queue)
+For server-authoritative games where each player controls one entity:
+
+1. The room calls `EnableInputQueue(cfg)` and `EnableStateSync(...)`. The client
+   numbers one input per 60 Hz tick and streams them (`INPUT`, with a few earlier
+   ones repeated for loss) using `InputPredictor.push`, stepping its own entity
+   with each input immediately.
+2. Each server tick, `NextInput(p)` takes exactly one input per player. When
+   none has arrived, the previous one is repeated. When a client gets too far
+   ahead, old inputs are skipped. So the server applies the inputs in the
+   client's order.
+3. Before every snapshot each player gets `INPUT_ACK`: the last input applied.
+   On a new snapshot the client resets its entity to the server's copy and
+   `replay`s the inputs after the ack. `CorrectionSmoother` turns any
+   remaining jump into a decaying visual offset.
+4. Everything else in the snapshot is interpolated with `SnapshotBuffer`.
+
+This needs the entity's step function in both Go and JS. It does not need
+whole-game determinism: items, other players and collisions stay server-only
+and simply arrive in snapshots.
+
+### Lobby
+`game.Lobby` (embed it in a room handler) implements lobby → playing →
+results → lobby: a host, ready flags (`ready` message), a host `start`, a
+countdown once everyone is ready, an optional auto-countdown in public rooms,
+and a timed results phase. Its fields are published in the room meta
+(`host`, `countdown`).
+
+### Ratings
+`server/rating` is Glicko-2 (checked against Glickman's worked example) with
+SQLite storage: `Record(db, entries)` takes placings for any number of players
+(pairwise outcomes), and `Leaderboard`/`Profile` read them back.
 
 ### Relay
 `room.EnableRelay()` forwards client binary `RELAY` payloads to the other members,
@@ -173,6 +215,41 @@ tagged with the sender's slot. For games that need no server logic.
   (spectators), sqlite (ratings via Glicko-2, match history).
 * Presentation: 2D boards in front of a procedurally animated 3D environment that
   reacts to play.
+
+## Pixel toolkit
+
+`PixelView` is an off-screen canvas at a fixed low resolution (e.g. 384×216),
+scaled to the screen by a whole number with nearest-neighbour filtering. Its
+`Batch2D` draws hard-edged shapes and defaults to the built-in 5×7 bitmap
+font (`font: 'pixel'`, sizes in multiples of 8). `pixelTheme` gives the UI
+bevelled, hard-shadow widgets; Brawlbit scales that theme to the view's pixel
+size so menus and the game share one pixel grid.
+
+## Brawlbit
+
+* 1v1 at 60 fps. Integer fixed-point simulation (1/256 px) mirrored in
+  `games/brawlbit/sim` and `client/sim.js`, checked by vectors.
+* Three original fighters (Rook, Vex, Mallet) with light and heavy normals in
+  standing, crouching and air versions, a quarter-circle special each, and a
+  rising uppercut that is invulnerable at startup. Also buffering, hitstop,
+  high/low/overhead blocking, combo damage scaling, best of three rounds.
+* Rollback with input delay 2, spectators with catch-up, ratings. Offline:
+  versus CPU (three levels), local versus and training (dummy modes, hitboxes,
+  frame data).
+* Fighters are drawn procedurally from pose tables at the view resolution.
+
+## Kartwheel
+
+* Up to six karts. Bots fill empty slots and take over the kart of anyone who
+  leaves. Three laps of a Catmull-Rom track with kerbs, barriers, boost pads
+  and item boxes.
+* Kart physics (`games/kartwheel/sim`, mirrored in `client/sim.js`) uses only
+  + − × ÷ and √: steering rotates the heading with a polynomial instead of
+  sin/cos, so Go and JS agree bit for bit and prediction replays exactly.
+* Server-only: items (turbo, oil slick, bouncer, with odds weighted by place),
+  kart contact, placings, bots, ratings (with two or more people).
+* Client: `MeshBuilder` geometry, chase camera, predicted own kart, interpolated
+  others, offline time trial.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running
