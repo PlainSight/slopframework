@@ -1,0 +1,8 @@
+{
+  "name": "kartwheel",
+  "title": "Kartwheel",
+  "description": "Low-poly kart racing for up to six. Drift for mini-turbos, grab items, three laps. Bots fill the grid.",
+  "players": "1-6",
+  "port": 8203,
+  "color": "#2ec4b6"
+}

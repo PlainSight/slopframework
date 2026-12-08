@@ -19,6 +19,7 @@ import (
 
 	blockfall "github.com/plainsight/slopframework/games/blockfall/server"
 	brawlbit "github.com/plainsight/slopframework/games/brawlbit/server"
+	kartwheel "github.com/plainsight/slopframework/games/kartwheel/server"
 	"github.com/plainsight/slopframework/identity"
 	"github.com/plainsight/slopframework/server/auth"
 	"github.com/plainsight/slopframework/server/game"
@@ -29,6 +30,7 @@ import (
 var games = map[string]func(game.Config) (*game.Server, error){
 	"blockfall": blockfall.New,
 	"brawlbit":  brawlbit.New,
+	"kartwheel": kartwheel.New,
 }
 
 func main() {
