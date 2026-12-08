@@ -1,0 +1,7 @@
+# Keep LF everywhere: shell scripts and configs run on Linux, and the Go/JS
+# sims are byte-compared via test vectors. Windows checkouts stay LF too.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.wav binary
+*.ogg binary

@@ -40,7 +40,8 @@ for dir in games/*/; do
 done
 
 GOOS= GOARCH= go run ./cmd/genconf -root . -out "$OUT"
-sed "s#__ROOT__#$ROOT#g" deploy/nginx.conf > "$OUT/nginx/slop.conf"
-cp deploy/start.sh "$OUT/start.sh"
+# tr strips CRs in case of a Windows checkout without .gitattributes applied.
+sed "s#__ROOT__#$ROOT#g" deploy/nginx.conf | tr -d '\r' > "$OUT/nginx/slop.conf"
+tr -d '\r' < deploy/start.sh > "$OUT/start.sh"
 chmod +x "$OUT/start.sh"
 echo "done: $OUT/ (install root $ROOT)"

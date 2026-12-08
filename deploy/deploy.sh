@@ -26,5 +26,6 @@ if sudo -n nginx -t 2>/dev/null; then sudo -n systemctl reload nginx && echo 'ng
 else echo 'note: reload nginx manually if its config changed (sudo nginx -t && sudo systemctl reload nginx)'; fi
 SH
 )
+REMOTE="${REMOTE//$'\r'/}"  # in case this file has CRLF line endings
 tar -C dist -czf - . | ssh "$HOST" "$REMOTE"
 echo "deployed to $HOST:$ROOT"
