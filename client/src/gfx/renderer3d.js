@@ -312,3 +312,84 @@ export class Renderer3D {
     gl.disable(gl.CULL_FACE);
   }
 }
+
+/**
+ * Builds flat-shaded, vertex-coloured meshes from triangles, quads and boxes —
+ * handy for low-poly props, vehicles and procedural tracks. Faces are
+ * counter-clockwise when seen from the front.
+ *
+ * @example
+ * const mb = new MeshBuilder();
+ * mb.box(0, 0.3, 0, 1.2, 0.4, 2, '#e83f6f');
+ * mb.quad([-1, 0, 1], [1, 0, 1], [1, 0, -1], [-1, 0, -1], '#3a3');
+ * const mesh = mb.build(gl);
+ */
+export class MeshBuilder {
+  constructor() {
+    /** @type {number[]} */ this.positions = [];
+    /** @type {number[]} */ this.normals = [];
+    /** @type {number[]} */ this.colors = [];
+    this._color = [1, 1, 1, 1];
+  }
+
+  /** Set the colour for following faces. @param {import('./color.js').ColorLike} c */
+  color(c) { this._color = Array.from(rgba(c)); return this; }
+
+  /** @param {number[]} a @param {number[]} b @param {number[]} c @param {import('./color.js').ColorLike} [color] */
+  tri(a, b, c, color) {
+    const col = color !== undefined ? rgba(color) : this._color;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    for (const p of [a, b, c]) {
+      this.positions.push(p[0], p[1], p[2]);
+      this.normals.push(nx, ny, nz);
+      this.colors.push(col[0], col[1], col[2], col[3]);
+    }
+    return this;
+  }
+
+  /** Quad a-b-c-d (counter-clockwise). */
+  quad(a, b, c, d, color) { return this.tri(a, b, c, color).tri(a, c, d, color); }
+
+  /**
+   * Box centred at (x, y, z), rotated by rotY radians about the vertical axis.
+   * @param {import('./color.js').ColorLike} [color] @param {number} [rotY]
+   */
+  box(x, y, z, w, h, d, color, rotY = 0) {
+    const c = Math.cos(rotY), s = Math.sin(rotY);
+    const P = (px, py, pz) => [x + px * c + pz * s, y + py, z - px * s + pz * c];
+    const hx = w / 2, hy = h / 2, hz = d / 2;
+    const v = [P(-hx, -hy, -hz), P(hx, -hy, -hz), P(hx, hy, -hz), P(-hx, hy, -hz), P(-hx, -hy, hz), P(hx, -hy, hz), P(hx, hy, hz), P(-hx, hy, hz)];
+    this.quad(v[4], v[5], v[6], v[7], color); // +z
+    this.quad(v[1], v[0], v[3], v[2], color); // -z
+    this.quad(v[5], v[1], v[2], v[6], color); // +x
+    this.quad(v[0], v[4], v[7], v[3], color); // -x
+    this.quad(v[7], v[6], v[2], v[3], color); // top
+    this.quad(v[0], v[1], v[5], v[4], color); // bottom
+    return this;
+  }
+
+  /**
+   * A strip between two polylines (e.g. a road between its left and right
+   * edges, ordered along the direction of travel). colorAt(i) colours segment i.
+   * @param {number[][]} left @param {number[][]} right
+   * @param {(i: number) => import('./color.js').ColorLike} [colorAt] @param {boolean} [closed]
+   */
+  ribbon(left, right, colorAt, closed = false) {
+    const n = left.length, segs = closed ? n : n - 1;
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % n;
+      this.quad(left[i], right[i], right[j], left[j], colorAt ? colorAt(i) : undefined);
+    }
+    return this;
+  }
+
+  /** Number of vertices so far. */
+  get vertexCount() { return this.positions.length / 3; }
+
+  /** Upload to the GPU. @param {WebGL2RenderingContext} gl */
+  build(gl) { return new Mesh(gl, { positions: this.positions, normals: this.normals, colors: this.colors }); }
+}

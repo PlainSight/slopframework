@@ -15,6 +15,8 @@ const (
 	OpRBFrame  byte = 0x11
 	OpRBHash   byte = 0x12
 	OpSnapshot byte = 0x20
+	OpInput    byte = 0x21 // client -> server: predicted-input stream
+	OpInputAck byte = 0x22 // server -> client: last input applied (sent before each SNAPSHOT)
 	OpUser     byte = 0x30
 )
 

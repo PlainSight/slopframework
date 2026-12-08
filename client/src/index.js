@@ -11,7 +11,7 @@ export { Batch2D } from './gfx/batch2d.js';
 export { FontAtlas } from './gfx/font.js';
 export { PixelFont } from './gfx/pixelfont.js';
 export { PixelView } from './gfx/pixel.js';
-export { Renderer3D, Mesh, Camera } from './gfx/renderer3d.js';
+export { Renderer3D, Mesh, MeshBuilder, Camera } from './gfx/renderer3d.js';
 export { mat4, vec3, clamp, lerp, smoothstep, damp, rng, DEG } from './gfx/math.js';
 export { rgba, hsl, mix, shade, alpha, packColor } from './gfx/color.js';
 
@@ -28,3 +28,4 @@ export { GameClient } from './net/connection.js';
 export { BinaryWriter, BinaryReader, OP, INPUT_FORFEIT, decodeInputHistory } from './net/codec.js';
 export { RollbackSession } from './net/rollback.js';
 export { SnapshotBuffer } from './net/statesync.js';
+export { InputPredictor, CorrectionSmoother } from './net/predict.js';

@@ -108,6 +108,7 @@ type Room struct {
 	rpcs  map[string]RPCFunc
 	rb    *rollback
 	ss    *stateSync
+	iq    *inputQueue
 	relay bool
 
 	sum RoomSummary // guarded by srv.mu
@@ -484,6 +485,9 @@ func (r *Room) removeSession(s *Session) {
 	if r.rb != nil {
 		r.rb.forfeit(gone)
 	}
+	if r.iq != nil {
+		delete(r.iq.players, gone)
+	}
 	if h, ok := r.handler.(LeaveHandler); ok {
 		h.OnLeave(r, gone)
 	}
@@ -537,6 +541,10 @@ func (r *Room) deliverBinary(s *Session, data []byte) {
 		case wire.OpRBInput:
 			if r.rb != nil {
 				r.rb.input(p, data[1:])
+			}
+		case wire.OpInput:
+			if r.iq != nil {
+				r.iq.receive(p, data[1:])
 			}
 		case wire.OpRelay:
 			if r.relay {
@@ -598,6 +606,9 @@ func (ss *stateSync) send(r *Room) {
 	w.U32(uint32(r.tick))
 	w.Bytes(payload)
 	for _, p := range targets {
+		if r.iq != nil && !p.Spectator {
+			r.iq.sendAck(p)
+		}
 		p.Session.SendBinary(w.B)
 	}
 }

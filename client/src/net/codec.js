@@ -7,6 +7,8 @@ export const OP = Object.freeze({
   RB_FRAME: 0x11,
   RB_HASH: 0x12,
   SNAPSHOT: 0x20,
+  INPUT: 0x21,
+  INPUT_ACK: 0x22,
   USER: 0x30,
 });
 
