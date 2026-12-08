@@ -37,7 +37,7 @@ cd client && npm install && npm test && npm run typecheck
 deploy/deploy.sh user@your-vm
 ```
 
-`deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then copies the result to `/srv/slop` with rsync or scp and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
+`deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
 
 To set up nginx the first time, follow the comments in `deploy/nginx.conf`.
 
