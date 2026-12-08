@@ -1,6 +1,6 @@
-// Game directory: lists games from /games.json with live player counts, and
+// Game directory: lists games from games.json with live player counts, and
 // hosts the shared account panel. Built with the same library as the games.
-import { createApp, identity, AccountWidget, FullscreenPass, alpha } from '/lib/slop/index.js';
+import { createApp, identity, AccountWidget, FullscreenPass, alpha } from './lib/slop/index.js';
 
 const app = await createApp({ clearColor: '#07080d' });
 const { ui } = app;
@@ -29,7 +29,7 @@ void main() {
 
 async function load() {
   try {
-    const res = await fetch('/games.json', { cache: 'no-store' });
+    const res = await fetch('games.json', { cache: 'no-store' });
     games = (await res.json()).games || [];
     error = '';
     refreshStatus();
@@ -38,7 +38,7 @@ async function load() {
 
 async function refreshStatus() {
   await Promise.all(games.map(async (g) => {
-    try { g.status = await (await fetch(`/games/${g.name}/status`, { cache: 'no-store' })).json(); } catch { g.status = null; }
+    try { g.status = await (await fetch(`${g.name}/status`, { cache: 'no-store' })).json(); } catch { g.status = null; }
   }));
 }
 
@@ -79,7 +79,7 @@ app.run(({ width, height }) => {
       const hover = p.x >= btn.x && p.x < btn.x + btn.w && p.y >= btn.y && p.y < btn.y + btn.h;
       b.rect(btn.x, btn.y, btn.w, btn.h, hover ? alpha(c, 1) : alpha(c, 0.8), 10);
       b.text('Play', btn.x + btn.w / 2, btn.y + btn.h / 2, { size: 16, weight: 700, align: 'center', baseline: 'middle', color: '#ffffff' });
-      if (hover && p.released) location.href = `/games/${g.name}/`;
+      if (hover && p.released) location.href = `${g.name}/`;
     }
     ui.separator();
     if (ui.button('Account')) showAccount = true;

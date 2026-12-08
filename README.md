@@ -17,7 +17,7 @@ Needs Go 1.23+.
 go run ./cmd/dev
 ```
 
-Open http://localhost:8080. The dev server runs identity, every game server, the static files and the directory in one process; data goes in `data/dev/`. Open a second browser profile to play against yourself.
+Open http://localhost:8080/games/. The dev server runs identity, every game server, the static files and the directory in one process; data goes in `data/dev/`. Open a second browser profile to play against yourself.
 
 ## Tests
 
@@ -39,7 +39,11 @@ deploy/deploy.sh user@your-vm
 
 `deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
 
-To set up nginx the first time, follow the comments in `deploy/nginx.conf`.
+Everything is served under `/games/`, so it can sit alongside an existing site. To set up nginx the first time, add one line inside your existing `server { }` block, then run `sudo nginx -t && sudo systemctl reload nginx`:
+
+```nginx
+include /srv/slop/nginx/slop.conf;
+```
 
 HTTPS is optional for guests: the guest cookie works over plain HTTP and keeps a player's identity on that browser. Claiming an account (username and password, which is what lets a player sign in on another computer) needs HTTPS, for example via certbot, because the client hashes the password with WebCrypto, which browsers only allow in a secure context. Over HTTP the account panel says so instead of claiming.
 
@@ -47,11 +51,13 @@ URL layout:
 
 | Path | Served by |
 |---|---|
-| `/` | game directory (`web/`) |
-| `/lib/slop/` | client library |
-| `/id/` | identity server (127.0.0.1:8100) |
+| `/games/` | game directory (`web/`) |
+| `/games/lib/slop/` | client library |
+| `/games/id/` | identity server (127.0.0.1:8100) |
 | `/games/<name>/` | game client files |
 | `/games/<name>/ws`, `/status` | game server (port from its manifest) |
+
+Pages use relative paths (`../lib/slop/index.js`), and the library finds the identity server and game sockets relative to where it is served from (`siteURL()`), so only the build and nginx config know about the `/games/` prefix. Game names `lib` and `id` are reserved.
 
 ## Adding a game
 

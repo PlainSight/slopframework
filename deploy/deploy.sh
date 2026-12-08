@@ -21,6 +21,7 @@ tar -xzf - -C .incoming
 [ -x start.sh ] && ./start.sh stop || true
 rm -rf bin www nginx games.list start.sh
 mv .incoming/* . && rmdir .incoming
+chmod +x bin/* start.sh   # Windows builds carry no executable bit
 ./start.sh start
 if sudo -n nginx -t 2>/dev/null; then sudo -n systemctl reload nginx && echo 'nginx reloaded'
 else echo 'note: reload nginx manually if its config changed (sudo nginx -t && sudo systemctl reload nginx)'; fi

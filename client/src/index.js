@@ -1,5 +1,5 @@
 // slopframework client library — import everything from here:
-//   import { createApp, GameClient, RollbackSession } from '/lib/slop/index.js';
+//   import { createApp, GameClient, RollbackSession } from '../lib/slop/index.js'  (from a game page at <site>/<game>/);
 
 export { App, createApp } from './core/app.js';
 export { startLoop } from './core/loop.js';
@@ -20,7 +20,7 @@ export { TextInputBridge } from './ui/textinput.js';
 export { Input } from './input/input.js';
 export { Audio } from './audio/audio.js';
 
-export { Identity, identity } from './net/identity.js';
+export { Identity, identity, siteURL } from './net/identity.js';
 export { GameClient } from './net/connection.js';
 export { BinaryWriter, BinaryReader, OP, INPUT_FORFEIT } from './net/codec.js';
 export { RollbackSession } from './net/rollback.js';

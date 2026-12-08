@@ -6,15 +6,28 @@ set -uo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 mkdir -p data logs run
+# Builds made on Windows carry no executable bit.
+chmod +x bin/* 2>/dev/null || true
 
 start_one() { # name, command...
   local name="$1"; shift
   if [ -f "run/$name.pid" ] && kill -0 "$(cat "run/$name.pid")" 2>/dev/null; then
     echo "$name already running (pid $(cat "run/$name.pid"))"; return
   fi
-  nohup "$@" >>"logs/$name.log" 2>&1 &
-  echo $! >"run/$name.pid"
-  echo "started $name (pid $!)"
+  if [ ! -x "$1" ]; then echo "$name: $1 is missing or not executable"; return 1; fi
+  echo "=== $(date -Is) starting $name" >>"logs/$name.log"
+  nohup "$@" </dev/null >>"logs/$name.log" 2>&1 &
+  local pid=$!
+  echo $pid >"run/$name.pid"
+  sleep 1
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "started $name (pid $pid)"
+  else
+    echo "FAILED: $name exited during startup. Last lines of logs/$name.log:"
+    tail -n 15 "logs/$name.log" | sed 's/^/    /'
+    rm -f "run/$name.pid"
+    return 1
+  fi
 }
 
 stop_one() {
@@ -34,7 +47,6 @@ games() { [ -f games.list ] && cat games.list; }
 case "${1:-}" in
   start)
     start_one identity "$ROOT/bin/identity" -addr 127.0.0.1:8100 -db data/identity.db -key data/identity.key
-    sleep 0.5
     while read -r name port; do
       [ -n "$name" ] || continue
       start_one "$name" "$ROOT/bin/$name" -addr "127.0.0.1:$port" -db "data/$name.db" -identity http://127.0.0.1:8100
@@ -49,7 +61,8 @@ case "${1:-}" in
     for f in run/*.pid; do
       [ -e "$f" ] || continue
       n="$(basename "$f" .pid)"
-      if kill -0 "$(cat "$f")" 2>/dev/null; then echo "$n: running (pid $(cat "$f"))"; else echo "$n: dead"; fi
+      if kill -0 "$(cat "$f")" 2>/dev/null; then echo "$n: running (pid $(cat "$f"))"
+      else echo "$n: dead. Last lines of logs/$n.log:"; tail -n 10 "logs/$n.log" | sed 's/^/    /'; fi
     done
     ;;
   *) echo "usage: $0 start|stop|restart|status"; exit 1 ;;

@@ -11,9 +11,21 @@ import { Emitter } from '../core/events.js';
  *
  * Events: "change" (account).
  */
+/**
+ * Resolve a path relative to the site root: the directory that contains lib/slop/.
+ * With the default layout this is /games/, so siteURL('id') is "/games/id".
+ * @param {string} path
+ */
+export function siteURL(path) {
+  return new URL('../../../' + path, import.meta.url).pathname;
+}
+
 export class Identity extends Emitter {
-  /** @param {{base?: string}} [opts] */
-  constructor({ base = '/id' } = {}) {
+  /**
+   * @param {{base?: string}} [opts] base defaults to <site>/id, where <site> is the
+   *   directory the library is served from (<site>/lib/slop/).
+   */
+  constructor({ base = siteURL('id') } = {}) {
     super();
     this.base = base.replace(/\/$/, '');
     /** @type {Account|null} */

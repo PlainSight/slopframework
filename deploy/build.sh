@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build a deployable dist/ directory:
 #   dist/bin/        identity + one binary per game (linux, static)
-#   dist/www/        directory page, /lib/slop/ client library, /games/<name>/ client files
-#   dist/nginx/      slop.conf + per-game proxy locations
+#   dist/www/games/  directory page, lib/slop/ client library, <name>/ client files
+#   dist/nginx/      slop.conf (include inside a server block) + per-game locations
 #   dist/games.list  "name port" lines read by start.sh
 #   dist/start.sh    process manager for the VM
 #
@@ -15,7 +15,8 @@ OUT=dist
 export CGO_ENABLED=0 GOOS="${GOOS:-linux}" GOARCH="${GOARCH:-amd64}"
 
 rm -rf "$OUT"
-mkdir -p "$OUT/bin" "$OUT/www/lib" "$OUT/www/games" "$OUT/nginx"
+SITE="$OUT/www/games"   # served at /games/
+mkdir -p "$OUT/bin" "$SITE/lib" "$OUT/nginx"
 
 echo "building binaries ($GOOS/$GOARCH)"
 go build -trimpath -ldflags="-s -w" -o "$OUT/bin/identity" ./cmd/identity
@@ -29,13 +30,13 @@ for dir in games/*/; do
 done
 
 echo "assembling static files"
-cp -r web/. "$OUT/www/"
-cp -r client/src "$OUT/www/lib/slop"
+cp -r web/. "$SITE/"
+cp -r client/src "$SITE/lib/slop"
 for dir in games/*/; do
   name="$(basename "$dir")"
   if [ -d "$dir/client" ]; then
-    mkdir -p "$OUT/www/games/$name"
-    cp -r "$dir/client/." "$OUT/www/games/$name/"
+    mkdir -p "$SITE/$name"
+    cp -r "$dir/client/." "$SITE/$name/"
   fi
 done
 

@@ -364,7 +364,7 @@ export const blockfallSim = {
 /**
  * Decode a spectator snapshot (games/blockfall/server EncodeSnapshot).
  * Produces board-like objects with the fields the renderer needs.
- * @param {import('/lib/slop/index.js').BinaryReader} r
+ * @param {import('../lib/slop/index.js').BinaryReader} r
  */
 export function decodeSnapshot(r) {
   const frame = r.u32(), n = r.u8(), over = r.bool(), winner = r.i8();

@@ -48,9 +48,11 @@ func main() {
 		log.Fatal(err)
 	}
 
+	// Same URL layout as production (deploy/nginx.conf): everything under /games/.
+	const site = "/games"
 	mux := http.NewServeMux()
-	mux.Handle("/id/", http.StripPrefix("/id", id.Handler()))
-	mux.Handle("/lib/slop/", noCache(http.StripPrefix("/lib/slop/", http.FileServer(http.Dir(filepath.Join(*root, "client/src"))))))
+	mux.Handle(site+"/id/", http.StripPrefix(site+"/id", id.Handler()))
+	mux.Handle(site+"/lib/slop/", noCache(http.StripPrefix(site+"/lib/slop/", http.FileServer(http.Dir(filepath.Join(*root, "client/src"))))))
 
 	manifests := []map[string]any{}
 	for name, ctor := range games {
@@ -63,7 +65,7 @@ func main() {
 			log.Fatal(err)
 		}
 		srv.EnsureKey(context.Background())
-		prefix := "/games/" + name
+		prefix := site + "/" + name
 		h := http.StripPrefix(prefix, srv.Handler())
 		mux.Handle(prefix+"/ws", h)
 		mux.Handle(prefix+"/status", h)
@@ -76,13 +78,14 @@ func main() {
 		}
 	}
 	sort.Slice(manifests, func(i, j int) bool { return manifests[i]["name"].(string) < manifests[j]["name"].(string) })
-	mux.HandleFunc("GET /games.json", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+site+"/games.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"games": manifests})
 	})
-	mux.Handle("/", noCache(http.FileServer(http.Dir(filepath.Join(*root, "web")))))
+	mux.Handle(site+"/", noCache(http.StripPrefix(site+"/", http.FileServer(http.Dir(filepath.Join(*root, "web"))))))
+	mux.Handle("/{$}", http.RedirectHandler(site+"/", http.StatusFound))
 
-	slog.Info("dev server", "url", "http://localhost"+*addr)
+	slog.Info("dev server", "url", "http://localhost"+*addr+site+"/")
 	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

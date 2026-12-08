@@ -35,7 +35,7 @@ import { defaultTheme } from '../ui/theme.js';
  * UI widgets on app.ui), then the 2D batch and the UI are drawn on top.
  *
  * @example
- * import { createApp } from '/lib/slop/index.js';
+ * import { createApp } from '../lib/slop/index.js';
  * const app = await createApp();
  * app.run(({ dt, width, height }) => {
  *   app.batch.rect(20, 20, 100, 100, '#f80', 12);

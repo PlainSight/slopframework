@@ -1,5 +1,5 @@
 // Command genconf reads games/*/manifest.json and writes deployment config:
-// www/games.json (the directory), nginx/games/<name>.conf (proxy locations)
+// www/games/games.json (the directory), nginx/games/<name>.conf (proxy locations)
 // and games.list ("name port" lines used by start.sh). Used by deploy/build.sh.
 package main
 
@@ -30,15 +30,15 @@ location = /games/%[1]s/ws {
     proxy_pass http://127.0.0.1:%[2]d/ws;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-    proxy_set_header Host $host;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_read_timeout 1h;
     proxy_send_timeout 1h;
 }
 location = /games/%[1]s/status {
     proxy_pass http://127.0.0.1:%[2]d/status;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
 }
 `
 
@@ -62,6 +62,9 @@ func main() {
 		if !nameRe.MatchString(m.Name) || filepath.Base(filepath.Dir(p)) != m.Name {
 			log.Fatalf("%s: name %q must match its directory and [a-z0-9_-]", p, m.Name)
 		}
+		if m.Name == "lib" || m.Name == "id" {
+			log.Fatalf("%s: name %q is reserved", p, m.Name)
+		}
 		if m.Port <= 1024 || m.Port == 8100 {
 			log.Fatalf("%s: port %d is invalid or reserved", p, m.Port)
 		}
@@ -73,10 +76,10 @@ func main() {
 	}
 	sort.Slice(games, func(i, j int) bool { return games[i].Name < games[j].Name })
 
-	must(os.MkdirAll(filepath.Join(*out, "www"), 0o755))
+	must(os.MkdirAll(filepath.Join(*out, "www", "games"), 0o755))
 	must(os.MkdirAll(filepath.Join(*out, "nginx", "games"), 0o755))
 	b, _ := json.MarshalIndent(map[string]any{"games": games}, "", "  ")
-	must(os.WriteFile(filepath.Join(*out, "www", "games.json"), b, 0o644))
+	must(os.WriteFile(filepath.Join(*out, "www", "games", "games.json"), b, 0o644))
 	list := ""
 	for _, g := range games {
 		conf := fmt.Sprintf(locTemplate, g.Name, g.Port)

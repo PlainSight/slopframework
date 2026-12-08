@@ -1,6 +1,6 @@
 // 2D board rendering for Blockfall (own board, opponents, previews, effects).
 import { SHAPES, W, H, HIDDEN, ghostY, incomingTotal } from './sim.js';
-import { shade, alpha, rgba } from '/lib/slop/index.js';
+import { shade, alpha, rgba } from '../lib/slop/index.js';
 
 /** Original palette (index = piece type, 8 = garbage). */
 export const COLORS = ['#000000', '#ff4fd8', '#ffe14f', '#4fffb0', '#7d6bff', '#ff7a3d', '#3dc2ff', '#c6ff4f', '#5b6275'];
@@ -54,7 +54,7 @@ export function drawPreview(batch, type, cx, cy, s, a = 1) {
 
 /**
  * Draw a full board.
- * @param {import('/lib/slop/index.js').Batch2D} batch
+ * @param {import('../lib/slop/index.js').Batch2D} batch
  * @param {BoardView} v
  * @param {number} x left of the playfield
  * @param {number} y top of the visible playfield

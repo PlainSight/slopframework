@@ -1,6 +1,6 @@
 // The 3D world behind the boards: a nebula sky, an "equalizer" landscape of
 // columns that ripples outward when lines are cleared, and drifting cubes.
-import { Camera, Mesh, FullscreenPass, hsl, damp, rng } from '/lib/slop/index.js';
+import { Camera, Mesh, FullscreenPass, hsl, damp, rng } from '../lib/slop/index.js';
 
 const SKY = `
 in vec2 vUv;
@@ -28,7 +28,7 @@ void main() {
 }`;
 
 export class Environment {
-  /** @param {import('/lib/slop/index.js').App} app */
+  /** @param {import('../lib/slop/index.js').App} app */
   constructor(app) {
     this.app = app;
     const gl = app.gl;

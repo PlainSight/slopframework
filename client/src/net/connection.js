@@ -1,6 +1,6 @@
 import { Emitter } from '../core/events.js';
 import { BinaryReader, BinaryWriter, OP } from './codec.js';
-import { identity as sharedIdentity } from './identity.js';
+import { identity as sharedIdentity, siteURL } from './identity.js';
 
 /**
  * @typedef {{slot: number, id: string, name: string, ready: boolean}} RoomPlayer
@@ -29,7 +29,7 @@ export class GameClient extends Emitter {
     super();
     this.game = game;
     const proto = globalThis.location && location.protocol === 'https:' ? 'wss:' : 'ws:';
-    this.url = url || (globalThis.location ? `${proto}//${location.host}/games/${game}/ws` : '');
+    this.url = url || (globalThis.location ? `${proto}//${location.host}${siteURL(game + '/ws')}` : '');
     this.identity = identity || sharedIdentity();
     this.reconnect = reconnect;
     /** @type {WebSocket|null} */

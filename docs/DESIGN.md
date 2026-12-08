@@ -25,7 +25,7 @@ with AI assistance ("vibe coded"). It provides:
 | Trust | All games are trusted and share one origin. |
 | Rooms | Match-based, in memory, one goroutine per room (actor model). |
 | Directory | Static `games.json`, built from each game's `manifest.json` by the deploy script. Each game server exposes `/status` for live counts. |
-| URL layout | One domain: `/` directory, `/lib/slop/` client library, `/id/` identity, `/games/<name>/` static game, `/games/<name>/ws` + `/status` game server. |
+| URL layout | One domain, everything under `/games/` so it can share a site: `/games/` directory, `/games/lib/slop/` client library, `/games/id/` identity, `/games/<name>/` static game, `/games/<name>/ws` + `/status` game server. Deployed as an nginx snippet included in an existing server block. Client code uses relative paths (`siteURL()`). |
 | Deployment | One VM. `deploy/build.sh` produces `dist/`; scp/rsync it over; `deploy/start.sh` runs the binaries. nginx serves static files and proxies the rest. |
 | SQLite | `modernc.org/sqlite` (pure Go), WAL, `user_version`-based migrations. |
 | Rendering | Raw WebGL2. 2D sprite/shape batch (first class) + simple 3D renderer (meshes, instancing, fog, lambert) + fullscreen shader passes. |
@@ -40,7 +40,7 @@ with AI assistance ("vibe coded"). It provides:
 ## Repository layout
 
 ```
-client/            JS library (served at /lib/slop/)
+client/            JS library (served at /games/lib/slop/)
   src/core         app scaffold, fixed-step loop, events
   src/gfx          WebGL helpers, 2D batch, 3D renderer, fonts, math
   src/ui           immediate-mode UI, theme, hidden text input, account widget
@@ -74,13 +74,13 @@ The Go code is a single module (`github.com/plainsight/slopframework`) so one
 ## Identity
 
 ```
-Browser ──cookie slop_sid──▶ /id/api/me        → {id, name, claimed} (creates guest if needed)
-        ──POST────────────▶ /id/api/token     {aud:"blockfall"} → {token, exp}
-        ──POST────────────▶ /id/api/claim     {username, hash}
-        ──POST────────────▶ /id/api/login     {username, hash}
-        ──POST────────────▶ /id/api/logout
-        ──POST────────────▶ /id/api/rename    {name}
-Game server ──GET─────────▶ /id/api/pubkey    → {alg:"EdDSA", key:<base64url>}
+Browser ──cookie slop_sid──▶ /games/id/api/me        → {id, name, claimed} (creates guest if needed)
+        ──POST────────────▶ /games/id/api/token     {aud:"blockfall"} → {token, exp}
+        ──POST────────────▶ /games/id/api/claim     {username, hash}
+        ──POST────────────▶ /games/id/api/login     {username, hash}
+        ──POST────────────▶ /games/id/api/logout
+        ──POST────────────▶ /games/id/api/rename    {name}
+Game server ──GET─────────▶ /games/id/api/pubkey    → {alg:"EdDSA", key:<base64url>}
 ```
 
 * The cookie holds a random 256-bit session secret. The database stores only its SHA-256.

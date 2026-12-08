@@ -2,7 +2,7 @@
 import {
   createApp, GameClient, identity, RollbackSession, SnapshotBuffer, AccountWidget, BinaryReader,
   createTheme, defaultTheme, alpha,
-} from '/lib/slop/index.js';
+} from '../lib/slop/index.js';
 import { blockfallSim, newMatch, step, IN, READY_FRAMES, W, H, HIDDEN, decodeSnapshot } from './sim.js';
 import { drawBoard, viewOfSim, viewOfSnapshot, Particles, Popups, COLORS } from './render.js';
 import { Environment } from './env.js';
