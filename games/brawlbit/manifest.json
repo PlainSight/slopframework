@@ -1,0 +1,8 @@
+{
+  "name": "brawlbit",
+  "title": "Brawlbit",
+  "description": "1v1 pixel fighter with rollback netcode. Three brawlers, specials, combos, best of three.",
+  "players": "1-2",
+  "port": 8202,
+  "color": "#e83f6f"
+}

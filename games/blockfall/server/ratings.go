@@ -8,73 +8,14 @@ import (
 	"time"
 
 	"github.com/plainsight/slopframework/games/blockfall/sim"
+	glicko "github.com/plainsight/slopframework/server/rating"
 	"github.com/plainsight/slopframework/server/store"
 )
 
-// --- Glicko-2 -------------------------------------------------------------------
+type rating = glicko.Rating
+type outcome = glicko.Outcome
 
-const glickoScale = 173.7178
-const glickoTau = 0.5
-
-type rating struct{ R, RD, Vol float64 }
-
-type outcome struct {
-	opp   rating
-	score float64 // 1 win, 0.5 draw, 0 loss
-}
-
-func gFn(phi float64) float64 { return 1 / math.Sqrt(1+3*phi*phi/(math.Pi*math.Pi)) }
-
-// glicko2 updates r given the outcomes of one rating period.
-func glicko2(r rating, games []outcome) rating {
-	mu, phi := (r.R-1500)/glickoScale, r.RD/glickoScale
-	if len(games) == 0 {
-		phi = math.Min(math.Sqrt(phi*phi+r.Vol*r.Vol), 350/glickoScale)
-		return rating{r.R, phi * glickoScale, r.Vol}
-	}
-	var vInv, deltaSum float64
-	for _, g := range games {
-		muj, phij := (g.opp.R-1500)/glickoScale, g.opp.RD/glickoScale
-		gj := gFn(phij)
-		e := 1 / (1 + math.Exp(-gj*(mu-muj)))
-		vInv += gj * gj * e * (1 - e)
-		deltaSum += gj * (g.score - e)
-	}
-	v := 1 / vInv
-	delta := v * deltaSum
-	a := math.Log(r.Vol * r.Vol)
-	f := func(x float64) float64 {
-		ex := math.Exp(x)
-		return ex*(delta*delta-phi*phi-v-ex)/(2*math.Pow(phi*phi+v+ex, 2)) - (x-a)/(glickoTau*glickoTau)
-	}
-	A := a
-	var B float64
-	if delta*delta > phi*phi+v {
-		B = math.Log(delta*delta - phi*phi - v)
-	} else {
-		k := 1.0
-		for f(a-k*glickoTau) < 0 {
-			k++
-		}
-		B = a - k*glickoTau
-	}
-	fA, fB := f(A), f(B)
-	for i := 0; i < 100 && math.Abs(B-A) > 1e-6; i++ {
-		C := A + (A-B)*fA/(fB-fA)
-		fC := f(C)
-		if fC*fB <= 0 {
-			A, fA = B, fB
-		} else {
-			fA /= 2
-		}
-		B, fB = C, fC
-	}
-	vol := math.Exp(A / 2)
-	phiStar := math.Sqrt(phi*phi + vol*vol)
-	phiNew := 1 / math.Sqrt(1/(phiStar*phiStar)+1/v)
-	muNew := mu + phiNew*phiNew*deltaSum
-	return rating{muNew*glickoScale + 1500, phiNew * glickoScale, vol}
-}
+func glicko2(r rating, games []outcome) rating { return glicko.Update(r, games) }
 
 // --- persistence ------------------------------------------------------------------
 
@@ -111,7 +52,7 @@ func recordMatch(db *store.DB, started time.Time, m *sim.Match, results []Result
 				} else if res.Place > o.Place {
 					s = 0
 				}
-				games = append(games, outcome{before[j], s})
+				games = append(games, outcome{Opp: before[j], Score: s})
 			}
 			after := glicko2(before[i], games)
 			results[i].Rating = math.Round(after.R)

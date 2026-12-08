@@ -18,6 +18,7 @@ import (
 	"time"
 
 	blockfall "github.com/plainsight/slopframework/games/blockfall/server"
+	brawlbit "github.com/plainsight/slopframework/games/brawlbit/server"
 	"github.com/plainsight/slopframework/identity"
 	"github.com/plainsight/slopframework/server/auth"
 	"github.com/plainsight/slopframework/server/game"
@@ -27,6 +28,7 @@ import (
 // games maps a game directory name to its server constructor.
 var games = map[string]func(game.Config) (*game.Server, error){
 	"blockfall": blockfall.New,
+	"brawlbit":  brawlbit.New,
 }
 
 func main() {
