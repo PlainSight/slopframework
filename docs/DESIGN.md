@@ -230,8 +230,10 @@ size so menus and the game share one pixel grid.
 * 1v1 at 60 fps. Integer fixed-point simulation (1/256 px) mirrored in
   `games/brawlbit/sim` and `client/sim.js`, checked by vectors.
 * Three original fighters (Rook, Vex, Mallet) with light and heavy normals in
-  standing, crouching and air versions, a quarter-circle special each, and a
-  rising uppercut that is invulnerable at startup. Also buffering, hitstop,
+  standing, crouching and air versions, one special each (Rook: quarter
+  circle, Vex: back-forward charge, Mallet: half circle), and a rising
+  uppercut on a down-up charge that is invulnerable at startup. No
+  dragon-punch motions: they are unreliable on a keyboard. Also buffering, hitstop,
   high/low/overhead blocking, combo damage scaling, best of three rounds.
 * Rollback with input delay 2, spectators with catch-up, ratings. Offline:
   versus CPU (three levels), local versus and training (dummy modes, hitboxes,

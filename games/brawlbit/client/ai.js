@@ -1,7 +1,7 @@
 // Brawlbit CPU opponent. Runs outside the simulation (offline modes only), so
 // it may use Math.random. It reads the match state and returns input bits for
 // one frame, queueing multi-frame sequences for motion specials and combos.
-import { FX, IN, ST, MV, Moves, Chars } from './sim.js';
+import { FX, IN, ST, MV, Moves, Chars, SPIN, ChargeTime, chargedB, chargedD } from './sim.js';
 
 /** @typedef {'easy'|'normal'|'hard'} Level */
 
@@ -62,10 +62,15 @@ export class CPU {
     if (threat) {
       if (this._threatRoll === undefined) this._threatRoll = Math.random();
       if (threat === 'air' && this._threatRoll < L.anti && me.State <= ST.Crouch && d < 70) {
-        this.queue.push({ dir: 6, btn: 0, n: 2 }, { dir: 2, btn: 0, n: 2 }, { dir: 3, btn: IN.HEAVY, n: 2 }, { dir: 5, btn: 0, n: 4 });
-        this._threatRoll = undefined;
-        return dirBits(6, facing);
+        if (chargedD(me)) {
+          // Down-charge uppercut: release up with the button.
+          this.queue.push({ dir: 8, btn: IN.HEAVY, n: 2 }, { dir: 5, btn: 0, n: 4 });
+          this._threatRoll = undefined;
+          return dirBits(8, facing) | IN.HEAVY;
+        }
       }
+      // A charge that is nearly ready is worth keeping through a jump-in.
+      if (threat === 'air' && me.ChgD > ChargeTime * 0.6 && this._threatRoll < L.anti) return dirBits(1, facing);
       if (this._threatRoll < L.block) return dirBits(threat === 'low' ? 1 : 4, facing);
     } else this._threatRoll = undefined;
 
@@ -82,12 +87,13 @@ export class CPU {
     const ch = Chars[me.Char];
     const r = Math.random();
     if (d > 150) {
-      if (ch.Special === MV.Spark && r < L.special * 1.5 && !m.P[this.slot].Active) this._qcf(IN.HEAVY);
-      else if (ch.Special === MV.Quake && r < L.special && !m.P[this.slot].Active && d < 230) this._qcf(IN.HEAVY);
+      if (ch.Special === MV.Spark && r < L.special * 1.5 && !m.P[this.slot].Active) this._special(me, IN.HEAVY);
+      else if (ch.Special === MV.Quake && r < L.special && !m.P[this.slot].Active && d < 230) this._special(me, IN.HEAVY);
       else this.hold = r < 0.85 ? 6 : 9;
     } else if (d > 60) {
-      if (ch.Special === MV.Dash && r < L.special && d < 120) this._qcf(IN.LIGHT);
-      else if (ch.Special === MV.Spark && r < L.special && !m.P[this.slot].Active) this._qcf(IN.LIGHT);
+      if (ch.Special === MV.Dash && r < L.special && d < 120) this._special(me, IN.LIGHT);
+      else if (ch.Special === MV.Spark && r < L.special && !m.P[this.slot].Active) this._special(me, IN.LIGHT);
+      else if (r < L.anti * 0.25) { this.hold = 1; this.wait = Math.max(this.wait, ChargeTime + 4); } // crouch, building a down-charge
       else if (r < L.aggro * 0.3) this.hold = 9;
       else if (r < L.aggro) this.hold = 6;
       else if (r < L.aggro + 0.15) this.hold = 4;
@@ -101,6 +107,7 @@ export class CPU {
       else if (r < 0.88) this.hold = 7;
       else this.hold = 6;
       this.wait = Math.floor(this.wait / 2);
+      if (this.hold === 1) this.wait = ChargeTime + 4 + Math.floor(Math.random() * 20); // crouch long enough to charge the upper
     }
     return dirBits(this.hold, facing);
   }
@@ -127,6 +134,17 @@ export class CPU {
     this.queue.push({ dir: 2, btn: 0, n: 2 }, { dir: 3, btn: 0, n: 2 }, { dir: 6, btn, n: 2 }, { dir: 5, btn: 0, n: 6 });
   }
 
+  /** Queue the character's special with its own input (QCF, half circle or back-forward charge). */
+  _special(me, btn) {
+    const how = Chars[me.Char].SpecialIn;
+    if (how === SPIN.HCF) {
+      this.queue.push({ dir: 4, btn: 0, n: 2 }, { dir: 1, btn: 0, n: 2 }, { dir: 2, btn: 0, n: 2 }, { dir: 3, btn: 0, n: 2 }, { dir: 6, btn, n: 2 }, { dir: 5, btn: 0, n: 6 });
+    } else if (how === SPIN.ChargeBF) {
+      if (!chargedB(me)) this.queue.push({ dir: 4, btn: 0, n: ChargeTime + 2 });
+      this.queue.push({ dir: 6, btn, n: 2 }, { dir: 5, btn: 0, n: 6 });
+    } else this._qcf(btn);
+  }
+
   _combo(me) {
     const ch = Chars[me.Char];
     const r = Math.random();
@@ -134,9 +152,8 @@ export class CPU {
     this._press(2, IN.LIGHT);
     this.queue.push({ dir: 2, btn: 0, n: 7 });
     if (r < 0.5) { this._press(5, IN.LIGHT); this.queue.push({ dir: 5, btn: 0, n: 6 }); this._press(5, IN.HEAVY); }
-    else if (r < 0.8) { this._press(2, IN.HEAVY); }
-    else if (ch.Special === MV.Quake || ch.Special === MV.Spark) this._qcf(IN.LIGHT);
-    else this._qcf(IN.LIGHT);
+    else if (r < 0.8 || (ch.SpecialIn === SPIN.ChargeBF && !chargedB(me))) { this._press(2, IN.HEAVY); }
+    else this._special(me, IN.LIGHT);
   }
 
   _dummy(m, me, op, facing) {

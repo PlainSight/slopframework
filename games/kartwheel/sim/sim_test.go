@@ -37,7 +37,7 @@ func TestBotFinishesRace(t *testing.T) {
 		b := &Bot{Skill: skill}
 		frames := 0
 		for !k.Done && frames < 60*60*5 {
-			Step(&k, b.Input(&k, tr), tr, true)
+			Step(&k, b.Input(&k, tr, true), tr, true)
 			frames++
 		}
 		if !k.Done {
@@ -96,7 +96,7 @@ func TestVectors(t *testing.T) {
 	b := &Bot{Skill: 0.8, Aim: 2}
 	var steps []vecStep
 	for i := 0; i < 1500; i++ {
-		in := b.Input(&k, tr)
+		in := b.Input(&k, tr, true)
 		if i%300 > 220 {
 			in = script(i)
 		}
@@ -127,6 +127,31 @@ func TestVectors(t *testing.T) {
 			if math.Abs(steps[i].S[j]-want.Steps[i].S[j]) > 1e-6 {
 				t.Fatalf("step %d field %d: %v != %v", i, j, steps[i].S[j], want.Steps[i].S[j])
 			}
+		}
+	}
+}
+
+// TestBotsLeaveTheGridForwards is a regression test: sitting still through
+// the countdown used to trip the bots' stuck detector, so they reversed off
+// the line when the race started.
+func TestBotsLeaveTheGridForwards(t *testing.T) {
+	tr := DefaultTrack()
+	for slot := 0; slot < 6; slot++ {
+		k := tr.Grid(slot)
+		b := &Bot{Skill: 0.5}
+		for i := 0; i < 3*60; i++ { // countdown
+			Step(&k, b.Input(&k, tr, false), tr, false)
+		}
+		start := k.Progress(tr)
+		for i := 0; i < 60; i++ {
+			in := b.Input(&k, tr, true)
+			if in&InBrake != 0 {
+				t.Fatalf("slot %d: bot braked/reversed %d ticks after the start", slot, i)
+			}
+			Step(&k, in, tr, true)
+		}
+		if got := k.Progress(tr) - start; got <= 0 {
+			t.Fatalf("slot %d: no forward progress after 1s (%.2f)", slot, got)
 		}
 	}
 }

@@ -3,7 +3,7 @@
 import {
   createApp, GameClient, identity, RollbackSession, AccountWidget, PixelView, pixelTheme, createTheme,
 } from '../lib/slop/index.js';
-import { brawlbitSim, newMatch, step, attackBox, FX, IN, ST, PH, MV, Moves, Chars, RoundFrames } from './sim.js';
+import { brawlbitSim, newMatch, step, attackBox, FX, IN, ST, PH, MV, Moves, Chars, RoundFrames, ChargeTime } from './sim.js';
 import {
   VIEW_W, VIEW_H, FLOOR_Y, LOOKS, poseFor, drawFighter, drawShadow, drawStage, drawProjectile,
   Effects, drawHUD, drawBanner, drawBoxes,
@@ -284,6 +284,15 @@ let trainingBoxes = true;
 
 function trainingInfo(b, m) {
   const f = m.F[0];
+  // Charge meters, so the [↓] and [←] charges can be learned.
+  const meter = (label, n, g, y) => {
+    const full = n >= ChargeTime || g > 0;
+    b.text(label, 8, y, { size: 8, color: full ? '#ffd166' : '#9c95bd' });
+    b.rect(28, y + 2, 40, 4, '#2a2540');
+    b.rect(28, y + 2, Math.round(40 * Math.min(1, full ? 1 : n / ChargeTime)), 4, full ? '#ffd166' : '#6c63a8');
+  };
+  meter('[↓]', f.ChgD, f.ChgDG, 40);
+  meter('[←]', f.ChgB, f.ChgBG, 50);
   if (f.Move >= 0) {
     const mv = Moves[f.Move];
     b.text(`STARTUP ${mv.Startup}  ACTIVE ${mv.Active}  RECOVERY ${mv.Recovery}  DMG ${mv.Damage}`, VIEW_W / 2, VIEW_H - 10, { size: 8, align: 'center', color: '#9c95bd' });
@@ -334,7 +343,8 @@ function localOverlay() {
 const CARD_W = 60, CARD_GAP = 8, CARD_Y = 140;
 const cardX = (i) => VIEW_W / 2 + (i - 1) * (CARD_W + CARD_GAP) - CARD_W / 2;
 const SPECIAL_NAMES = { [MV.Spark]: 'SPARK SHOT', [MV.Dash]: 'RUSH DASH', [MV.Quake]: 'GROUND QUAKE' };
-const SPECIAL_HINT = { [MV.Spark]: '↓↘→ + ATK', [MV.Dash]: '↓↘→ + ATK', [MV.Quake]: '↓↘→ + ATK' }; // same motion, different move
+// [X] = hold X for half a second (charge). Every fighter also has the rising upper: [↓] ↑ + ATK.
+const SPECIAL_HINT = { [MV.Spark]: '↓↘→ + ATK', [MV.Dash]: '[←] → + ATK', [MV.Quake]: '←↙↓↘→ + ATK' };
 
 function openSelect(kind) {
   sel.kind = kind;
@@ -667,7 +677,8 @@ function controlsOverlay() {
   ui.panel('controls', { w: px(250), title: 'CONTROLS' }, () => {
     const rows = [
       ['MOVE / JUMP / CROUCH', 'ARROWS / WASD'], ['LIGHT ATTACK', 'J / Z / F'], ['HEAVY ATTACK', 'K / X / G'],
-      ['BLOCK', 'HOLD BACK (LOW: ↙)'], ['SPECIAL', '↓↘→ + ATTACK'], ['RISING UPPER', '→↓↘ + ATTACK'],
+      ['BLOCK', 'HOLD BACK (LOW: ↙)'], ['SPECIAL', 'SEE SELECT SCREEN'], ['RISING UPPER', 'HOLD ↓, THEN ↑ + ATTACK'],
+      ['CHARGE [X]', 'HOLD X FOR HALF A SECOND'],
       ['LOCAL P1', 'WASD + F G'], ['LOCAL P2', 'ARROWS + K L'], ['PAUSE / LEAVE', 'ESC'], ['NET STATS / BOXES', 'F3 / F4'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });

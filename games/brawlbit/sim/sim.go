@@ -33,6 +33,8 @@ const (
 	MaxRounds   = 5
 	HistLen     = 24
 	BufFrames   = 6
+	ChargeTime  = 30 // frames a charge direction must be held
+	ChargeGrace = 10 // frames a full charge survives after release
 )
 
 // Fighter states.
@@ -119,14 +121,23 @@ type Char struct {
 	Walk, Back     int // FX/frame
 	JumpVY, JumpVX int
 	Health, Power  int // Power: damage percent
-	Special        int // move id for quarter-circle-forward
+	Special        int // move id of the character's special
+	SpecialIn      int // how the special is input: InQCF, InHCF or InChargeBF
 }
+
+// Special input kinds. The universal uppercut (MvRise) is always a down-up
+// charge; there are no dragon-punch (6-2-3) motions.
+const (
+	InQCF      = iota // quarter circle forward: 2 3 6
+	InHCF             // half circle forward: 4 (1) 2 (3) 6
+	InChargeBF        // hold back, then forward
+)
 
 // Chars is the roster.
 var Chars = []Char{
-	{Name: "Rook", Walk: 448, Back: 352, JumpVY: 2432, JumpVX: 704, Health: 1000, Power: 100, Special: MvSpark},
-	{Name: "Vex", Walk: 576, Back: 448, JumpVY: 2560, JumpVX: 832, Health: 900, Power: 92, Special: MvDash},
-	{Name: "Mallet", Walk: 320, Back: 256, JumpVY: 2240, JumpVX: 576, Health: 1150, Power: 118, Special: MvQuake},
+	{Name: "Rook", Walk: 448, Back: 352, JumpVY: 2432, JumpVX: 704, Health: 1000, Power: 100, Special: MvSpark, SpecialIn: InQCF},
+	{Name: "Vex", Walk: 576, Back: 448, JumpVY: 2560, JumpVX: 832, Health: 900, Power: 92, Special: MvDash, SpecialIn: InChargeBF},
+	{Name: "Mallet", Walk: 320, Back: 256, JumpVY: 2240, JumpVX: 576, Health: 1150, Power: 118, Special: MvQuake, SpecialIn: InHCF},
 }
 
 // Fighter is one player's state.
@@ -144,6 +155,8 @@ type Fighter struct {
 	HistPos         int
 	Prev            int // previous input (edge detection)
 	Buf, BufT       int // buffered button and frames left
+	ChgB, ChgBG     int // back charge: frames held, grace frames left after release
+	ChgD, ChgDG     int // down charge: frames held, grace frames left after release
 }
 
 // Projectile belongs to one player.
@@ -258,7 +271,49 @@ func (f *Fighter) motion(seq []int, window int) bool {
 }
 
 var motionQCF = []int{2, 3, 6}
-var motionDP = []int{6, 2, 3}
+var motionHCF = []int{4, 2, 6}
+
+// charge advances a charge counter: held counts up, and a full charge that is
+// released keeps a short grace window so the release direction can follow.
+func charge(held bool, n, g *int) {
+	if held {
+		*n++
+		*g = 0
+		return
+	}
+	if *n >= ChargeTime {
+		*g = ChargeGrace
+	} else if *g > 0 {
+		*g--
+	}
+	*n = 0
+}
+
+func (f *Fighter) chargedB() bool { return f.ChgB >= ChargeTime || f.ChgBG > 0 }
+func (f *Fighter) chargedD() bool { return f.ChgD >= ChargeTime || f.ChgDG > 0 }
+
+// special picks the special move for a button press, or -1.
+func (f *Fighter) special(ch *Char) int {
+	cur := f.Hist[(f.HistPos-1+HistLen)%HistLen]
+	if f.chargedD() && cur >= 7 {
+		return MvRise
+	}
+	switch ch.SpecialIn {
+	case InQCF:
+		if f.motion(motionQCF, 16) {
+			return ch.Special
+		}
+	case InHCF:
+		if f.motion(motionHCF, 20) {
+			return ch.Special
+		}
+	case InChargeBF:
+		if f.chargedB() && (cur == 6 || cur == 3) {
+			return ch.Special
+		}
+	}
+	return -1
+}
 
 func (f *Fighter) actionable() bool {
 	switch f.State {
@@ -299,8 +354,11 @@ func (m *Match) Step(inputs []uint32) {
 	// Record directions and buffer presses even during hitstop.
 	for i := 0; i < 2; i++ {
 		f := &m.F[i]
-		f.Hist[f.HistPos] = numpad(in[i], f.Facing)
+		d := numpad(in[i], f.Facing)
+		f.Hist[f.HistPos] = d
 		f.HistPos = (f.HistPos + 1) % HistLen
+		charge(d == 1 || d == 4 || d == 7, &f.ChgB, &f.ChgBG)
+		charge(d <= 3, &f.ChgD, &f.ChgDG)
 		pressed := in[i] &^ f.Prev & (InLight | InHeavy)
 		f.Prev = in[i]
 		if pressed != 0 {
@@ -392,6 +450,12 @@ func (m *Match) control(i, in int, canAct bool) {
 			f.setState(StIdle)
 		}
 	case StJumpSquat:
+		// Down-charge, up, then the button a few frames late still uppercuts.
+		if canAct && f.Buf != 0 && f.chargedD() {
+			f.Buf, f.BufT = 0, 0
+			f.startMove(MvRise)
+			return
+		}
 		if f.SFrame >= 4 {
 			dir := 0
 			if in&InLeft != 0 {
@@ -442,16 +506,13 @@ func (m *Match) control(i, in int, canAct bool) {
 	if f.Buf != 0 {
 		heavy := f.Buf&InHeavy != 0
 		f.Buf, f.BufT = 0, 0
-		dp, qcf := f.motion(motionDP, 16), f.motion(motionQCF, 16)
-		cur := f.Hist[(f.HistPos-1+HistLen)%HistLen]
-		// A quarter-circle that ends on forward wins over the uppercut motion
-		// (walking forward then quarter-circling contains 6-2-3 too).
-		special := qcf && (cur == 6 || cur == 9 || !dp)
+		sp := f.special(ch)
+		if sp >= 0 && Moves[sp].Proj && m.P[i].Active {
+			sp = -1
+		}
 		switch {
-		case special && !(Moves[ch.Special].Proj && m.P[i].Active):
-			f.startMove(ch.Special)
-		case dp && !special:
-			f.startMove(MvRise)
+		case sp >= 0:
+			f.startMove(sp)
 		case in&InDown != 0 && heavy:
 			f.startMove(MvCrH)
 		case in&InDown != 0:
@@ -845,7 +906,7 @@ func (m *Match) Hash() uint32 {
 	mix(m.RoundWin)
 	for i := 0; i < 2; i++ {
 		f := &m.F[i]
-		for _, v := range []int{f.Char, f.X, f.Y, f.VX, f.VY, f.Facing, f.State, f.SFrame, f.Move, f.MFrame, b(f.MoveHit), f.Health, f.Stun, f.Combo, f.ComboDmg, f.HistPos, f.Prev, f.Buf, f.BufT} {
+		for _, v := range []int{f.Char, f.X, f.Y, f.VX, f.VY, f.Facing, f.State, f.SFrame, f.Move, f.MFrame, b(f.MoveHit), f.Health, f.Stun, f.Combo, f.ComboDmg, f.HistPos, f.Prev, f.Buf, f.BufT, f.ChgB, f.ChgBG, f.ChgD, f.ChgDG} {
 			mix(v)
 		}
 		for _, d := range f.Hist {

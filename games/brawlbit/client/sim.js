@@ -9,6 +9,9 @@ export const StageL = 20 * FX, StageR = 492 * FX, MaxGap = 280 * FX, PushHalf = 
 const Gravity = 128, Friction = 48;
 export const RoundFrames = 60 * 60, IntroFrames = 90, KOFrames = 150, WinsNeeded = 2, MaxRounds = 5;
 const HistLen = 24, BufFrames = 6;
+export const ChargeTime = 30, ChargeGrace = 10;
+/** Special input kinds (see sim.go). The uppercut (MV.Rise) is always a down-up charge. */
+export const SPIN = Object.freeze({ QCF: 0, HCF: 1, ChargeBF: 2 });
 
 export const ST = Object.freeze({ Idle: 0, Walk: 1, Crouch: 2, JumpSquat: 3, Air: 4, Land: 5, Attack: 6, Hit: 7, Block: 8, Knock: 9, Down: 10, GetUp: 11, KO: 12, Win: 13 });
 export const PH = Object.freeze({ Intro: 0, Fight: 1, KO: 2, Done: 3 });
@@ -31,9 +34,9 @@ export const Moves = [
 ];
 
 export const Chars = [
-  { Name: 'Rook', Walk: 448, Back: 352, JumpVY: 2432, JumpVX: 704, Health: 1000, Power: 100, Special: MV.Spark },
-  { Name: 'Vex', Walk: 576, Back: 448, JumpVY: 2560, JumpVX: 832, Health: 900, Power: 92, Special: MV.Dash },
-  { Name: 'Mallet', Walk: 320, Back: 256, JumpVY: 2240, JumpVX: 576, Health: 1150, Power: 118, Special: MV.Quake },
+  { Name: 'Rook', Walk: 448, Back: 352, JumpVY: 2432, JumpVX: 704, Health: 1000, Power: 100, Special: MV.Spark, SpecialIn: SPIN.QCF },
+  { Name: 'Vex', Walk: 576, Back: 448, JumpVY: 2560, JumpVX: 832, Health: 900, Power: 92, Special: MV.Dash, SpecialIn: SPIN.ChargeBF },
+  { Name: 'Mallet', Walk: 320, Back: 256, JumpVY: 2240, JumpVX: 576, Health: 1150, Power: 118, Special: MV.Quake, SpecialIn: SPIN.HCF },
 ];
 
 const div = (a, b) => Math.trunc(a / b);
@@ -44,7 +47,7 @@ const sign = (v) => (v < 0 ? -1 : v > 0 ? 1 : 0);
  * @typedef {{Char: number, X: number, Y: number, VX: number, VY: number, Facing: number,
  *   State: number, SFrame: number, Move: number, MFrame: number, MoveHit: boolean, Health: number,
  *   Stun: number, Combo: number, ComboDmg: number, Hist: number[], HistPos: number, Prev: number,
- *   Buf: number, BufT: number}} Fighter
+ *   Buf: number, BufT: number, ChgB: number, ChgBG: number, ChgD: number, ChgDG: number}} Fighter
  * @typedef {{Active: boolean, X: number, VX: number, Life: number, Move: number}} Projectile
  * @typedef {{Frame: number, Phase: number, PhaseT: number, Round: number, Timer: number, Hitstop: number,
  *   Wins: number[], Winner: number, RoundWin: number, F: Fighter[], P: Projectile[], Events: number,
@@ -54,7 +57,8 @@ const sign = (v) => (v < 0 ? -1 : v > 0 ? 1 : 0);
 /** @param {number} ch @returns {Fighter} */
 function newFighter(ch) {
   return { Char: ch, X: 0, Y: 0, VX: 0, VY: 0, Facing: 0, State: 0, SFrame: 0, Move: -1, MFrame: 0, MoveHit: false,
-    Health: Chars[ch].Health, Stun: 0, Combo: 0, ComboDmg: 0, Hist: new Array(HistLen).fill(0), HistPos: 0, Prev: 0, Buf: 0, BufT: 0 };
+    Health: Chars[ch].Health, Stun: 0, Combo: 0, ComboDmg: 0, Hist: new Array(HistLen).fill(0), HistPos: 0, Prev: 0, Buf: 0, BufT: 0,
+    ChgB: 0, ChgBG: 0, ChgD: 0, ChgDG: 0 };
 }
 const newProj = () => ({ Active: false, X: 0, VX: 0, Life: 0, Move: 0 });
 const clampChar = (c) => (c < 0 || c >= Chars.length || !Number.isInteger(c) ? 0 : c);
@@ -106,7 +110,30 @@ function motion(f, seq, window) {
   }
   return k < 0;
 }
-const motionQCF = [2, 3, 6], motionDP = [6, 2, 3];
+const motionQCF = [2, 3, 6], motionHCF = [4, 2, 6];
+
+/** Charge counters for one direction group, returned as [held, grace]. */
+function charge(held, n, g) {
+  if (held) return [n + 1, 0];
+  if (n >= ChargeTime) g = ChargeGrace; else if (g > 0) g--;
+  return [0, g];
+}
+/** @param {Fighter} f */
+export const chargedB = (f) => f.ChgB >= ChargeTime || f.ChgBG > 0;
+/** @param {Fighter} f */
+export const chargedD = (f) => f.ChgD >= ChargeTime || f.ChgDG > 0;
+
+/** Special move for a button press, or -1. @param {Fighter} f @param {any} ch */
+function special(f, ch) {
+  const cur = f.Hist[(f.HistPos - 1 + HistLen) % HistLen];
+  if (chargedD(f) && cur >= 7) return MV.Rise;
+  switch (ch.SpecialIn) {
+    case SPIN.QCF: if (motion(f, motionQCF, 16)) return ch.Special; break;
+    case SPIN.HCF: if (motion(f, motionHCF, 20)) return ch.Special; break;
+    case SPIN.ChargeBF: if (chargedB(f) && (cur === 6 || cur === 3)) return ch.Special; break;
+  }
+  return -1;
+}
 
 /** @param {Fighter} f */
 export function actionable(f) { return f.State === ST.Idle || f.State === ST.Walk || f.State === ST.Crouch; }
@@ -133,8 +160,11 @@ export function step(m, inputs) {
   if (m.Phase === PH.Done) { m.PhaseT++; return; }
   for (let i = 0; i < 2; i++) {
     const f = m.F[i];
-    f.Hist[f.HistPos] = numpad(inp[i], f.Facing);
+    const d = numpad(inp[i], f.Facing);
+    f.Hist[f.HistPos] = d;
     f.HistPos = (f.HistPos + 1) % HistLen;
+    [f.ChgB, f.ChgBG] = charge(d === 1 || d === 4 || d === 7, f.ChgB, f.ChgBG);
+    [f.ChgD, f.ChgDG] = charge(d <= 3, f.ChgD, f.ChgDG);
     const pressed = inp[i] & ~f.Prev & (IN.LIGHT | IN.HEAVY);
     f.Prev = inp[i];
     if (pressed !== 0) { f.Buf = pressed; f.BufT = BufFrames; }
@@ -196,6 +226,12 @@ function control(m, i, input, canAct) {
       if (f.Stun <= 0) setState(f, ST.Idle);
       break;
     case ST.JumpSquat:
+      // Down-charge, up, then the button a few frames late still uppercuts.
+      if (canAct && f.Buf !== 0 && chargedD(f)) {
+        f.Buf = 0; f.BufT = 0;
+        startMove(f, MV.Rise);
+        return;
+      }
       if (f.SFrame >= 4) {
         let dir = 0;
         if (input & IN.LEFT) dir--;
@@ -233,11 +269,9 @@ function control(m, i, input, canAct) {
   if (f.Buf !== 0) {
     const heavy = (f.Buf & IN.HEAVY) !== 0;
     f.Buf = 0; f.BufT = 0;
-    const dp = motion(f, motionDP, 16), qcf = motion(f, motionQCF, 16);
-    const cur = f.Hist[(f.HistPos - 1 + HistLen) % HistLen];
-    const special = qcf && (cur === 6 || cur === 9 || !dp);
-    if (special && !(Moves[ch.Special].Proj && m.P[i].Active)) startMove(f, ch.Special);
-    else if (dp && !special) startMove(f, MV.Rise);
+    let sp = special(f, ch);
+    if (sp >= 0 && Moves[sp].Proj && m.P[i].Active) sp = -1;
+    if (sp >= 0) startMove(f, sp);
     else if ((input & IN.DOWN) !== 0 && heavy) startMove(f, MV.CrH);
     else if ((input & IN.DOWN) !== 0) startMove(f, MV.CrL);
     else if (heavy) startMove(f, MV.StH);
@@ -476,7 +510,7 @@ export function hash(m) {
   mix(m.Wins[0]); mix(m.Wins[1]); mix(m.Winner); mix(m.RoundWin);
   for (let i = 0; i < 2; i++) {
     const f = m.F[i];
-    for (const v of [f.Char, f.X, f.Y, f.VX, f.VY, f.Facing, f.State, f.SFrame, f.Move, f.MFrame, b(f.MoveHit), f.Health, f.Stun, f.Combo, f.ComboDmg, f.HistPos, f.Prev, f.Buf, f.BufT]) mix(v);
+    for (const v of [f.Char, f.X, f.Y, f.VX, f.VY, f.Facing, f.State, f.SFrame, f.Move, f.MFrame, b(f.MoveHit), f.Health, f.Stun, f.Combo, f.ComboDmg, f.HistPos, f.Prev, f.Buf, f.BufT, f.ChgB, f.ChgBG, f.ChgD, f.ChgDG]) mix(v);
     for (const d of f.Hist) mix(d);
     const p = m.P[i];
     mix(b(p.Active)); mix(p.X); mix(p.VX); mix(p.Life); mix(p.Move);

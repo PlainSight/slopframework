@@ -77,10 +77,18 @@ func (b *bot) input(m *Match, i int) uint32 {
 		if roll < 15 {
 			b.hold |= InDown
 		}
-	case o.State == StAir && dist < 60 && roll < 35:
-		b.queue = append(dirs(f.Facing, 6, 2, 3), dirs(f.Facing, 3)[0]|InHeavy)
+	case o.State == StAir && dist < 60 && f.chargedD() && roll < 70:
+		return InUp | InHeavy
+	case f.chargedB() && Chars[f.Char].SpecialIn == InChargeBF && roll < 50:
+		return fw | InLight
+	case roll < 6:
+		// Build a charge: crouch (down) or hold down-back.
+		b.hold, b.holdT = InDown, ChargeTime+4
+		if roll < 3 {
+			b.hold |= bk
+		}
 	case dist > 120 && roll < 30:
-		b.queue = append(dirs(f.Facing, 2, 3, 6), fw|InLight)
+		b.queue = append(b.special(f), fw|InLight)
 	case dist > 50:
 		b.hold, b.holdT = fw, 6+int(b.r.next()%14)
 		if roll < 12 {
@@ -95,7 +103,7 @@ func (b *bot) input(m *Match, i int) uint32 {
 	case roll < 52:
 		return InDown | InHeavy
 	case roll < 60:
-		b.queue = append(dirs(f.Facing, 2, 3, 6), fw|InHeavy)
+		b.queue = append(b.special(f), fw|InHeavy)
 	case roll < 66:
 		b.hold, b.holdT = InUp|fw, 4
 		b.queue = []uint32{0, 0, 0, 0, 0, 0, 0, 0, InHeavy}
@@ -105,6 +113,22 @@ func (b *bot) input(m *Match, i int) uint32 {
 		b.hold, b.holdT = 0, 4
 	}
 	return b.hold
+}
+
+// special returns the direction lead-in for the fighter's special (the button
+// frame is appended by the caller). Charge specials use a held back.
+func (b *bot) special(f *Fighter) []uint32 {
+	switch Chars[f.Char].SpecialIn {
+	case InHCF:
+		return dirs(f.Facing, 4, 1, 2, 3, 6)
+	case InChargeBF:
+		out := make([]uint32, ChargeTime+2)
+		for k := range out {
+			out[k] = dirBit(-f.Facing)
+		}
+		return out
+	}
+	return dirs(f.Facing, 2, 3, 6)
 }
 
 type vector struct {
@@ -262,5 +286,63 @@ func TestBlockAndCombo(t *testing.T) {
 	}
 	if m.F[1].Health >= Chars[0].Health {
 		t.Fatal("low jab should hit a standing blocker")
+	}
+}
+
+// TestSpecialInputs checks each special's input: down-up charge uppercut for
+// everyone, QCF (Rook), back-forward charge (Vex), half circle (Mallet), and
+// that the old 6-2-3 motion no longer uppercuts.
+func TestSpecialInputs(t *testing.T) {
+	ready := func(c int) *Match {
+		m := New(c, 0)
+		for m.Phase == PhIntro {
+			m.Step([]uint32{0, 0})
+		}
+		return m
+	}
+	run := func(m *Match, seq []uint32) int {
+		for _, in := range seq {
+			m.Step([]uint32{in, 0})
+		}
+		return m.F[0].Move
+	}
+	hold := func(in uint32, n int) []uint32 {
+		out := make([]uint32, n)
+		for k := range out {
+			out[k] = in
+		}
+		return out
+	}
+	// P0 faces right: forward = InRight, back = InLeft.
+	cases := []struct {
+		name string
+		char int
+		seq  []uint32
+		want int
+	}{
+		{"rise charge", 0, append(hold(InDown, ChargeTime), InUp|InHeavy), MvRise},
+		{"rise charge, button late", 2, append(hold(InDown, ChargeTime), InUp, InUp, InUp|InLight), MvRise},
+		{"rise charge, grace", 1, append(hold(InDown, ChargeTime), 0, 0, 0, InUp|InLight), MvRise},
+		{"rise short charge jumps", 0, append(hold(InDown, ChargeTime-10), InUp|InHeavy), -2},
+		{"no dp", 0, append(dirs(1, 6, 2, 3), InDown|InRight|InHeavy), MvCrH},
+		{"rook qcf", 0, append(dirs(1, 2, 3), InRight|InLight), MvSpark},
+		{"vex charge", 1, append(hold(InLeft, ChargeTime), InRight|InLight), MvDash},
+		{"vex short charge", 1, append(hold(InLeft, ChargeTime-5), InRight|InLight), MvStL},
+		{"mallet hcf", 2, append(dirs(1, 4, 1, 2, 3), InRight|InHeavy), MvQuake},
+		{"mallet hcf no diagonals", 2, append(dirs(1, 4, 4, 2, 2), InRight|InHeavy), MvQuake},
+		{"mallet qcf is not enough", 2, append(dirs(1, 2, 3), InRight|InHeavy), MvStH},
+	}
+	for _, c := range cases {
+		m := ready(c.char)
+		got := run(m, c.seq)
+		if c.want == -2 {
+			if got == MvRise {
+				t.Errorf("%s: should not uppercut", c.name)
+			}
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s: move %d, want %d", c.name, got, c.want)
+		}
 	}
 }

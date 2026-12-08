@@ -13,8 +13,13 @@ type Bot struct {
 	back  int // ticks left reversing out of trouble
 }
 
-// Input for this tick.
-func (b *Bot) Input(k *Kart, t *Track) uint32 {
+// Input for this tick. racing is false during the countdown: the bot holds
+// the gas and does not count standing on the grid as being stuck.
+func (b *Bot) Input(k *Kart, t *Track, racing bool) uint32 {
+	if !racing {
+		b.slow, b.back, b.drift = 0, 0, 0
+		return InGas
+	}
 	look := 5 + int(b.Skill*1.5)
 	i := (k.Seg + look) % t.N
 	rx, rz := -t.TZ[i], t.TX[i]

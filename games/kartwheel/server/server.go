@@ -225,7 +225,7 @@ func (g *race) step(r *game.Room) {
 		case rc.p != nil:
 			in, _ = r.NextInput(rc.p)
 		case rc.bot != nil:
-			in = rc.bot.Input(k, t)
+			in = rc.bot.Input(k, t, racing)
 		}
 		wasDone := k.Done
 		sim.Step(k, in, t, racing)
