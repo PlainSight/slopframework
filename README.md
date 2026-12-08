@@ -2,13 +2,14 @@
 
 A small foundation for browser games that need graphics and multiplayer without a framework's weight:
 
-- **Client library** (`client/src`, plain ES modules + JSDoc, no build step): raw WebGL 2D batcher and instanced 3D renderer (with a `MeshBuilder` for low-poly geometry), runtime font atlas, a pixel-art toolkit (`PixelView` low-res canvas, built-in bitmap font, chunky `pixelTheme`), immediate-mode WebGL UI (menus, text fields, keyboard/gamepad navigation), input bindings, WebAudio, and networking: **RPC**, **relay**, **state sync** (snapshot interpolation, plus client-side prediction with `InputPredictor`) and **rollback** (server-clocked, deterministic, with input delay and spectators).
-- **Go game-server library** (`server/game`): actor-model match rooms over WebSockets with the same modes, a reusable `Lobby` (host, ready-up, countdowns, results), per-player input queues for predicted games, Glicko-2 ratings and leaderboards (`server/rating`), and per-game SQLite storage (`server/store`, pure Go).
+- **Client library** (`client/src`, plain ES modules + JSDoc, no build step): raw WebGL 2D batcher and instanced 3D renderer (with a `MeshBuilder` for low-poly geometry), runtime font atlas, a pixel-art toolkit (`PixelView` low-res canvas, built-in bitmap font, chunky `pixelTheme`), immediate-mode WebGL UI (menus, text fields, keyboard/gamepad navigation), input bindings, WebAudio, and networking: **RPC**, **relay**, **state sync** (snapshot interpolation, plus client-side prediction with `InputPredictor`), **rollback** (server-clocked, deterministic, with input delay and spectators) and **lockstep** (`LockstepSession`: the server only relays timestamped commands; observers who join mid-match fast-forward through the command log).
+- **Go game-server library** (`server/game`): actor-model match rooms over WebSockets with the same modes, a reusable `Lobby` (host, ready-up, countdowns, results), per-player input queues for predicted games, a lockstep command relay with desync detection, Glicko-2 ratings and leaderboards (`server/rating`), and per-game SQLite storage (`server/store`, pure Go).
 - **Identity server** (`identity`, `cmd/identity`): a long-lived guest cookie gives every visitor an id and a name; players can optionally claim the account with a username and password. Game servers trust short-lived Ed25519 JWTs.
-- **Three games** that exercise the library. Each one's simulation exists in Go (authoritative) and JS (client), kept identical by cross-language test vectors:
+- **Four games** that exercise the library. The first three keep their simulation in both Go (authoritative) and JS (client), kept identical by cross-language test vectors; Ironvale's sim is JS only, because its server never runs it:
   - **Blockfall** (`games/blockfall`): 1–8 player falling-block versus with garbage, solo mode, spectating and ratings. Rollback.
   - **Brawlbit** (`games/brawlbit`): a 1v1 pixel-art fighting game at 60 fps with rollback netcode, three original fighters, specials, combos, a CPU opponent, local versus, training mode and chunky pixel menus.
   - **Kartwheel** (`games/kartwheel`): low-poly 3D kart racing for up to six, with bots, drifting, items and boost pads. Server-authoritative state sync with client-side prediction.
+  - **Ironvale** (`games/ironvale`): a 1v1 real-time strategy game. Two races (Forge and Bloom), five units each, ore and flux, building and gathering, fog of war, a CPU opponent and mid-match observers. Deterministic lockstep; the server only relays commands.
 
 Design decisions and the wire protocol are in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -68,10 +69,11 @@ Pages use relative paths (`../lib/slop/index.js`), and the library finds the ide
 2. If it needs a server, create `cmd/<name>/main.go` using `server/game`, and register it in `cmd/dev/main.go`. Define a room kind, embed `game.Lobby` for the usual lobby → match → results flow, and pick a networking mode:
    - **rollback** for fast, deterministic games with few players (fighting, versus puzzles);
    - **state sync + input queue** for server-authoritative games where clients predict their own entity (racing, action);
+   - **lockstep** for games with many units and a deterministic client sim (RTS): the server relays commands only;
    - **relay** or plain room messages for everything else.
 3. On the client, use `createApp` for the canvas, loop, input and UI, `identity()` to get a token, and `GameClient` to connect to `/games/<name>/ws`.
 
-The three games show these combinations: Blockfall and Brawlbit use rollback, Kartwheel uses prediction, and all three use `Lobby` and `server/rating`.
+The four games show these combinations: Blockfall and Brawlbit use rollback, Kartwheel uses prediction, Ironvale uses lockstep, and all four use `Lobby` and `server/rating`.
 
 ## Layout
 

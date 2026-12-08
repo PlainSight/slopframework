@@ -55,7 +55,7 @@ server/            Go game-server library
   game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
   rating/          Glicko-2 ratings and leaderboards
 identity/          identity service (package) — cmd/identity is the binary
-games/<name>/      blockfall, brawlbit, kartwheel
+games/<name>/      blockfall, brawlbit, kartwheel, ironvale
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
@@ -122,7 +122,9 @@ Binary frames start with an opcode byte. All integers are little-endian.
 
 Built-in RPCs: `room.create {kind, private}`, `room.join {code}`, `room.quick {kind}`,
 `room.spectate {id}`, `room.leave`, `room.list {kind}`.
-Built-in events: `room.update`, `room.left`, `rb.start`, `rb.end`.
+Built-in events: `room.update`, `room.left`, `rb.start`, `rb.end`, `ls.start`, `ls.end`, `ls.desync`.
+
+Lockstep binary ops: `0x40 LS_CMD` (c→s, the rest of the frame is one command), `0x41 LS_TURN` (s→c: u32 turn, u8 n, n × (u8 slot, varuint len, bytes)), `0x42 LS_HASH` (c→s: u32 turn, u32 state hash).
 
 ## Networking modes
 
@@ -196,6 +198,31 @@ and a timed results phase. Its fields are published in the room meta
 SQLite storage: `Record(db, entries)` takes placings for any number of players
 (pairwise outcomes), and `Leaderboard`/`Profile` read them back.
 
+### Lockstep (command relay)
+For simulations too large to snapshot or roll back (hundreds of units). The room
+calls `room.StartLockstep(LockstepConfig{TurnEvery, Delay, HashEvery, Params})`.
+The server never runs the game: every `TurnEvery` ticks it closes a turn, stamps
+the commands received since the last one with that turn number and broadcasts
+`LS_TURN` (empty turns too, as the clock). Clients run the shared deterministic
+sim (`LockstepSession(client, sim, start)`), stepping turn `t` only once it has
+arrived, and aim a little behind the server clock (`rtt/2 + bufferMs`) so they
+rarely stall. A command therefore takes effect about one turn plus half an RTT
+after it is sent, for both players at once.
+
+* **Determinism**: integers only, no `Math.random`, iteration in id order. Every
+  `HashEvery` turns players send `LS_HASH`; the server compares them and
+  broadcasts `ls.desync` (games treat the match as unrated).
+* **Observers**: the server keeps a compact log of the turns that carried
+  commands (varuint turn delta, count, commands). A spectator who joins
+  mid-match gets it in `ls.start` and fast-forwards through it with a time
+  budget per frame (`catchingUp` is true meanwhile), then follows live turns.
+* **Leaving / surrender**: an empty command means "surrender"; the server
+  injects one for a player who disconnects, so every client's sim ends the
+  match the same way. Clients report the result and the room accepts it once
+  the remaining players agree.
+* `LocalLockstep` runs the same sim offline (CPU games, the menu demo) with
+  speed and pause.
+
 ### Relay
 `room.EnableRelay()` forwards client binary `RELAY` payloads to the other members,
 tagged with the sender's slot. For games that need no server logic.
@@ -252,6 +279,28 @@ size so menus and the game share one pixel grid.
   kart contact, placings, bots, ratings (with two or more people).
 * Client: `MeshBuilder` geometry, chase camera, predicted own kart, interpolated
   others, offline time trial.
+
+## Ironvale
+
+* 1v1 RTS on a generated, point-symmetric 64×64 map (rock blobs, ore fields,
+  flux vents, expansion sites). 20 sim ticks/s, one lockstep turn per 2 ticks.
+* The sim (`games/ironvale/client/sim.js`) is integer-only: positions in 1/256
+  tiles, `Math.trunc` division, integer square roots, no trigonometry. Movement
+  uses cached Dijkstra flow fields per goal plus a spatial hash for separation.
+* Races: **Forge** (armoured; the Rigger stays until a building is done, and
+  another can resume it) and **Bloom** (regenerates; the Grub morphs into the
+  building). Each has a worker, a basic unit, a raider, a siege unit and a
+  flyer. Base infantry kill each other in about 12 s in a mirror fight
+  (checked by a test).
+* Two resources: ore (from nodes) and flux (from an extractor built on a vent),
+  carried back to a main building. Supply comes from main buildings and
+  depots/pods.
+* Fog of war is client-side only (the full state is on every client, as in any
+  lockstep game), with explored terrain and remembered buildings.
+* Commands are small binary messages (`cmd.js`); the server validates only
+  their size. The CPU (`ai.js`) issues the same commands as a player.
+* Server: lobby with race picks, `StartLockstep` with a random seed, results
+  agreed by the clients, Glicko-2 ratings.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

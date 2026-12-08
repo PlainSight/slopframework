@@ -1,0 +1,8 @@
+{
+  "name": "ironvale",
+  "title": "Ironvale",
+  "description": "1v1 real-time strategy with lockstep netcode. Forge vs Bloom: mine ore and flux, build a base, out-fight your rival.",
+  "players": "1-2",
+  "port": 8204,
+  "color": "#e8a33d"
+}
