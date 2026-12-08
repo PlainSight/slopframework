@@ -7,6 +7,8 @@ export class TextInputBridge {
   /** @param {HTMLCanvasElement} canvas */
   constructor(canvas) {
     const el = document.createElement('input');
+    el.id = 'slop-text-input';
+    el.name = 'slop-text-input';
     el.setAttribute('autocomplete', 'off');
     el.setAttribute('autocapitalize', 'off');
     el.setAttribute('spellcheck', 'false');
@@ -32,11 +34,18 @@ export class TextInputBridge {
     });
     el.addEventListener('blur', () => { if (this.field) this.keys.push('Blur'); });
     // Focus synchronously inside the pointer gesture so mobile keyboards open.
-    canvas.addEventListener('pointerdown', (e) => {
+    const hitAt = (/** @type {MouseEvent} */ e) => {
       const r = canvas.getBoundingClientRect();
-      const hit = this.hitTest(e.clientX - r.left, e.clientY - r.top);
+      return this.hitTest(e.clientX - r.left, e.clientY - r.top);
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      const hit = hitAt(e);
       if (hit) this.focus(hit.id, hit.value, hit.opts, hit.rect);
     }, true);
+    // The canvas is focusable (tabIndex 0), so the browser's default mousedown
+    // action would move focus back to it and blur the input we just focused.
+    // Touch taps fire a compatibility mousedown too, so this covers them.
+    canvas.addEventListener('mousedown', (e) => { if (hitAt(e)) e.preventDefault(); }, true);
   }
 
   /** @param {string} id @param {string} value @param {{password?: boolean, maxLength?: number, autocomplete?: string}} opts @param {number[]} rect */
@@ -46,6 +55,8 @@ export class TextInputBridge {
     el.type = opts.password ? 'password' : 'text';
     el.maxLength = opts.maxLength || 256;
     el.setAttribute('autocomplete', opts.autocomplete || 'off');
+    // A meaningful name helps password managers pair username + password.
+    el.name = opts.autocomplete && opts.autocomplete !== 'off' ? opts.autocomplete : id;
     el.value = value;
     const r = this.canvas.getBoundingClientRect();
     el.style.left = `${r.left + rect[0]}px`;

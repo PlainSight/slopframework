@@ -49,12 +49,15 @@ setInterval(refreshStatus, 10_000);
 app.run(({ width, height }) => {
   bg.draw({ uTime: app.time });
   const b = app.batch;
-  b.text('Games', width / 2, Math.max(24, height * 0.08), { size: 44, weight: 800, align: 'center', color: '#ffffff' });
+  const top = Math.max(24, height * 0.08);
+  // Panels are centred in the space below the header (title + subtitle).
+  const below = (top + 90) / 2;
+  b.text('Games', width / 2, top, { size: 44, weight: 800, align: 'center', color: '#ffffff' });
   const acc = id.account;
-  if (acc) b.text(`Signed in as ${acc.name}${acc.claimed ? '' : ' (guest)'}`, width / 2, Math.max(24, height * 0.08) + 58, { size: 15, align: 'center', color: '#9aa3b8' });
+  if (acc) b.text(`Signed in as ${acc.name}${acc.claimed ? '' : ' (guest)'}`, width / 2, top + 58, { size: 15, align: 'center', color: '#9aa3b8' });
 
   if (showAccount) {
-    ui.panel('account', { w: 400, title: 'Account' }, () => {
+    ui.panel('account', { w: 400, title: 'Account', y: below }, () => {
       account.draw(ui);
       ui.separator();
       if (ui.button('Back') || ui.back()) showAccount = false;
@@ -62,7 +65,7 @@ app.run(({ width, height }) => {
     return;
   }
 
-  ui.panel('games', { w: Math.min(560, width - 24), y: 40 }, () => {
+  ui.panel('games', { w: Math.min(560, width - 24), y: below }, () => {
     if (error) ui.label(error, { color: ui.theme.colors.danger });
     if (!games.length && !error) ui.label('Loading…', { dim: true });
     const b = ui.batch; // draw inside the panel (UI layer)
