@@ -14,6 +14,15 @@ ROOT="${1:-/srv/slop}"
 OUT=dist
 export CGO_ENABLED=0 GOOS="${GOOS:-linux}" GOARCH="${GOARCH:-amd64}"
 
+command -v go >/dev/null || { echo "error: go not found in PATH (need Go 1.23+, https://go.dev/dl/)" >&2; exit 1; }
+gover="$(go env GOVERSION 2>/dev/null || true)"   # e.g. go1.24.7; empty on very old Go
+case "$gover" in
+  go1.2[3-9]*|go1.[3-9][0-9]*|go[2-9]*) ;;
+  *) echo "error: Go 1.23+ required, found: $(go version) at $(command -v go)" >&2
+     echo "install a current Go from https://go.dev/dl/ and make sure it is first in PATH" >&2
+     exit 1 ;;
+esac
+
 rm -rf "$OUT"
 SITE="$OUT/www/games"   # served at /games/
 mkdir -p "$OUT/bin" "$SITE/lib" "$OUT/nginx"
