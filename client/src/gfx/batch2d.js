@@ -1,5 +1,6 @@
 import { Shader } from './gl.js';
 import { FontAtlas } from './font.js';
+import { PixelFont, PIXEL_ADVANCE, PIXEL_GLYPH_H, PIXEL_LINE } from './pixelfont.js';
 import { packColor } from './color.js';
 
 const VS = `
@@ -18,6 +19,7 @@ void main() {
 const FS = `
 in vec2 vUv; in vec4 vColor; in vec4 vShape; in float vMode;
 uniform sampler2D uTex;
+uniform float uHard;
 out vec4 fragColor;
 float sdRoundBox(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
@@ -30,7 +32,8 @@ void main() {
     float d = sdRoundBox(vUv, vShape.xy, vShape.z);
     if (vMode > 1.5) d = abs(d + vShape.w * 0.5) - vShape.w * 0.5;
     float w = max(fwidth(d), 1e-4);
-    fragColor = vec4(vColor.rgb, vColor.a * clamp(0.5 - d / w, 0.0, 1.0));
+    float cov = uHard > 0.5 ? step(d, 0.0) : clamp(0.5 - d / w, 0.0, 1.0);
+    fragColor = vec4(vColor.rgb, vColor.a * cov);
   } else {
     float r = length(vUv / vShape.xy);
     float a = 1.0 - smoothstep(0.0, 1.0, r);
@@ -52,7 +55,11 @@ const MODE_TEX = 0, MODE_FILL = 1, MODE_OUTLINE = 2, MODE_GLOW = 3;
 /**
  * Deferred 2D renderer for shapes, sprites and text in CSS-pixel coordinates
  * (origin top-left, y down). Calls record geometry; `flush()` draws everything
- * recorded so far in order. Shapes are antialiased signed-distance quads.
+ * recorded so far in order. Shapes are antialiased signed-distance quads
+ * (or hard-edged with `hard: true`, for pixel art).
+ *
+ * Text uses any CSS font through the glyph atlas, or the built-in bitmap
+ * font with `font: 'pixel'` (sizes are snapped to whole font pixels).
  *
  * @example
  * batch.rect(10, 10, 100, 40, '#334', 8);
@@ -62,7 +69,7 @@ const MODE_TEX = 0, MODE_FILL = 1, MODE_OUTLINE = 2, MODE_GLOW = 3;
 export class Batch2D {
   /**
    * @param {WebGL2RenderingContext} gl
-   * @param {{font?: FontAtlas, defaultFont?: string}} [opts]
+   * @param {{font?: FontAtlas, defaultFont?: string, hard?: boolean}} [opts]
    */
   constructor(gl, opts = {}) {
     this.gl = gl;
@@ -70,6 +77,12 @@ export class Batch2D {
     this.font = opts.font || new FontAtlas(gl);
     this.defaultFont = opts.defaultFont || 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     this.width = 1; this.height = 1; this.dpr = 1;
+    /** Hard (aliased) shape edges, for pixel art. */
+    this.hard = !!opts.hard;
+    /** Height in device px of the framebuffer being drawn to (0 = canvas). Set when drawing into a RenderTarget. */
+    this.targetHeight = 0;
+    /** @type {PixelFont|null} */
+    this._pixelFont = null;
     this._cap = 4096; // quads
     this._data = new ArrayBuffer(this._cap * 4 * FLOATS * 4);
     this._f = new Float32Array(this._data);
@@ -229,17 +242,47 @@ export class Batch2D {
   /**
    * Draw a texture (or a sub-rectangle of it).
    * @param {import('./gl.js').Texture} tex
-   * @param {{sx?: number, sy?: number, sw?: number, sh?: number, color?: ColorLike, flipX?: boolean}} [o]
+   * @param {{sx?: number, sy?: number, sw?: number, sh?: number, color?: ColorLike, flipX?: boolean, flipY?: boolean}} [o]
+   *   flipY for render-target textures (stored bottom-up)
    */
   image(tex, x, y, w = tex.width, h = tex.height, o = {}) {
     const sx = o.sx || 0, sy = o.sy || 0, sw = o.sw ?? tex.width, sh = o.sh ?? tex.height;
     let u0 = sx / tex.width, u1 = (sx + sw) / tex.width;
-    const v0 = sy / tex.height, v1 = (sy + sh) / tex.height;
+    let v0 = sy / tex.height, v1 = (sy + sh) / tex.height;
     if (o.flipX) [u0, u1] = [u1, u0];
+    if (o.flipY) [v0, v1] = [v1, v0];
     this._quad([x, y, u0, v0, x + w, y, u1, v0, x + w, y + h, u1, v1, x, y + h, u0, v1],
       packColor(o.color || '#ffffff'), [0, 0, 0, 0], MODE_TEX, tex.tex);
     return this;
   }
+
+  /** The built-in bitmap font (created on first use). */
+  get pixelFont() { return this._pixelFont || (this._pixelFont = new PixelFont(this.gl)); }
+
+  /** @param {TextOptions} o */
+  _isPixel(o) { return (o.font || this.defaultFont) === 'pixel'; }
+
+  /** CSS px per font pixel for a pixel-font size. @param {number} size */
+  pixelUnit(size) { return PixelFont.scale(size, this.dpr) / this.dpr; }
+
+  /** @param {string} str @param {number} unit @param {number} [maxWidth] */
+  _pixelLines(str, unit, maxWidth) {
+    const out = [];
+    const maxChars = maxWidth ? Math.max(1, Math.floor((maxWidth / unit + 1) / PIXEL_ADVANCE)) : Infinity;
+    for (const para of String(str).split('\n')) {
+      if (maxChars === Infinity) { out.push(para); continue; }
+      let line = '';
+      for (const word of para.split(' ')) {
+        const tryLine = line ? line + ' ' + word : word;
+        if (line && tryLine.length > maxChars) { out.push(line); line = word; } else line = tryLine;
+      }
+      out.push(line);
+    }
+    return out;
+  }
+
+  /** @param {string} line @param {number} unit */
+  _pixelWidth(line, unit) { const n = [...line].length; return n ? (n * PIXEL_ADVANCE - 1) * unit : 0; }
 
   _fontCss(o) {
     const px = Math.max(1, Math.round((o.size || 16) * this.dpr));
@@ -267,6 +310,13 @@ export class Batch2D {
    * @param {string} str @param {TextOptions} [o]
    */
   measureText(str, o = {}) {
+    if (this._isPixel(o)) {
+      const unit = this.pixelUnit(o.size || 16);
+      const lines = this._pixelLines(str, unit, o.maxWidth);
+      let w = 0;
+      for (const l of lines) w = Math.max(w, this._pixelWidth(l, unit));
+      return { width: w, height: lines.length * PIXEL_LINE * unit * (o.lineHeight || 1.25), lines: lines.length };
+    }
     const { css } = this._fontCss(o);
     const lines = this._lines(str, css, o.maxWidth);
     const size = o.size || 16;
@@ -280,6 +330,7 @@ export class Batch2D {
    * @param {string} str @param {number} x @param {number} y @param {TextOptions} [o]
    */
   text(str, x, y, o = {}) {
+    if (this._isPixel(o)) return this._pixelText(str, x, y, o);
     const { css } = this._fontCss(o);
     const dpr = this.dpr, size = o.size || 16, lh = size * (o.lineHeight || 1.25);
     const met = this.font.metrics(css);
@@ -316,6 +367,42 @@ export class Batch2D {
     return maxW;
   }
 
+  /** @param {string} str @param {number} x @param {number} y @param {TextOptions} o */
+  _pixelText(str, x, y, o) {
+    const pf = this.pixelFont, dpr = this.dpr;
+    const unit = this.pixelUnit(o.size || 16);
+    const lh = PIXEL_LINE * unit * (o.lineHeight || 1.25);
+    const lines = this._pixelLines(str, unit, o.maxWidth);
+    const total = (lines.length - 1) * lh, gh = PIXEL_GLYPH_H * unit;
+    let by = y;
+    switch (o.baseline || 'top') {
+      case 'middle': by = y - gh / 2 - total / 2; break;
+      case 'alphabetic': by = y - gh; break;
+      case 'bottom': by = y - gh - total; break;
+    }
+    const color = packColor(o.color || '#ffffff', o.alpha ?? 1);
+    let maxW = 0;
+    for (const line of lines) {
+      const w = this._pixelWidth(line, unit);
+      maxW = Math.max(maxW, w);
+      let px = x;
+      if (o.align === 'center') px = x - w / 2; else if (o.align === 'right') px = x - w;
+      px = Math.round(px * dpr) / dpr;
+      const py = Math.round(by * dpr) / dpr;
+      for (const ch of line) {
+        const c = pf.cell(ch);
+        if (c) {
+          const gw = 5 * unit;
+          this._quad([px, py, c.u0, c.v0, px + gw, py, c.u1, c.v0, px + gw, py + gh, c.u1, c.v1, px, py + gh, c.u0, c.v1],
+            color, [0, 0, 0, 0], MODE_TEX, pf.texture.tex);
+        }
+        px += PIXEL_ADVANCE * unit;
+      }
+      by += lh;
+    }
+    return maxW;
+  }
+
   // --- output --------------------------------------------------------------------
 
   _ensureIndices(quads) {
@@ -341,12 +428,12 @@ export class Batch2D {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.bufferData(gl.ARRAY_BUFFER, this._f.subarray(0, this._quads * 4 * FLOATS), gl.STREAM_DRAW);
-    this.shader.use().set({ uView: [this.width, this.height], uTex: 0 });
+    this.shader.use().set({ uView: [this.width, this.height], uTex: 0, uHard: this.hard ? 1 : 0 });
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
-    const H = gl.drawingBufferHeight, dpr = this.dpr;
+    const H = this.targetHeight || gl.drawingBufferHeight, dpr = this.dpr;
     for (const c of this._cmds) {
       if (!c.count) continue;
       if (c.blend === 'add') gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE);

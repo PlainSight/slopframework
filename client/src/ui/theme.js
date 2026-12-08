@@ -9,6 +9,8 @@
  * @property {number} gap spacing between widgets
  * @property {number} rowHeight button / field height
  * @property {boolean} shadow draw a soft drop shadow under panels
+ * @property {'smooth'|'pixel'} [style] 'pixel' draws bevelled, hard-edged widgets
+ * @property {number} [bevel] pixel style: edge thickness in CSS px
  * @property {Record<string, string>} colors
  */
 
@@ -59,6 +61,32 @@ export const retroTheme = createTheme(defaultTheme, {
     button: '#003d1f', buttonHover: '#00592d', buttonActive: '#002614', buttonText: '#99ffcc',
     primary: '#33ff99', primaryHover: '#66ffb3', primaryText: '#001a0c', field: '#000d06', fieldBorder: '#33ff99',
     focus: '#ccffe6', accent: '#33ff99', track: '#33ff9933',
+  },
+});
+
+/**
+ * Chunky pixel-art menus: the built-in bitmap font, bevelled square widgets,
+ * hard drop shadows. Font sizes should be multiples of 8 (8 = 1x).
+ */
+export const pixelTheme = createTheme(defaultTheme, {
+  font: 'pixel',
+  weight: 400,
+  fontSize: 16,
+  titleSize: 24,
+  radius: 0,
+  padding: 16,
+  gap: 8,
+  rowHeight: 40,
+  shadow: false,
+  style: 'pixel',
+  bevel: 3,
+  colors: {
+    overlay: '#0b0914cc', panel: '#29224a', panelBorder: '#3f3570', outline: '#08060f',
+    title: '#ffd166', text: '#f4f0e6', dim: '#9c95bd',
+    button: '#45397a', buttonHover: '#5b4ba3', buttonActive: '#34295e', buttonText: '#f4f0e6',
+    primary: '#e83f6f', primaryHover: '#ff5c8a', primaryText: '#ffffff',
+    field: '#14101f', fieldBorder: '#08060f', focus: '#ffd166', selection: '#e83f6f77',
+    danger: '#ff4d4d', success: '#5cdb5c', track: '#14101f', accent: '#2ec4b6',
   },
 });
 

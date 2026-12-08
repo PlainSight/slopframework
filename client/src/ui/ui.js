@@ -1,5 +1,5 @@
 import { defaultTheme } from './theme.js';
-import { alpha } from '../gfx/color.js';
+import { alpha, mix } from '../gfx/color.js';
 
 /**
  * @typedef {import('./theme.js').Theme} Theme
@@ -73,6 +73,7 @@ export class UI {
   /** Start a UI frame. The App calls this. */
   begin(dt, width, height) {
     this.width = width; this.height = height; this.time += dt;
+    this.batch.hard = this._pixel;
     this._prevFocusables = this._focusables; this._focusables = [];
     this._prevFields = this._fields; this._fields = [];
     this._stack.length = 0;
@@ -175,7 +176,12 @@ export class UI {
     x = Math.round(x + (o.x || 0)); y = Math.round(y + (o.y || 0));
     const b = this.batch;
     if (o.overlay) b.rect(0, 0, this.width, this.height, t.colors.overlay);
-    if (o.background !== false) {
+    if (o.background !== false && this._pixel) {
+      const u = t.bevel || 2;
+      b.rect(x + u * 3, y + u * 3, w, h, '#00000088');
+      this.bevel(x, y, w, h, t.colors.panel);
+      b.rectOutline(x + u * 3, y + u * 3, w - u * 6, h - u * 6, t.colors.panelBorder, u);
+    } else if (o.background !== false) {
       if (t.shadow) b.rect(x - 2, y + 6, w + 4, h + 4, '#00000055', t.radius + 6);
       b.rect(x, y, w, h, t.colors.panel, t.radius);
       b.rectOutline(x, y, w, h, t.colors.panelBorder, 1, t.radius);
@@ -224,7 +230,32 @@ export class UI {
   _focusable(id) { this._focusables.push(id); return this.focus === id; }
 
   _focusRing(r, radius) {
+    if (this._pixel) {
+      const u = this.theme.bevel || 2;
+      this.batch.rectOutline(r.x - u * 2, r.y - u * 2, r.w + u * 4, r.h + u * 4, this.theme.colors.focus, u, 0);
+      return;
+    }
     this.batch.rectOutline(r.x - 3, r.y - 3, r.w + 6, r.h + 6, this.theme.colors.focus, 2, radius + 3);
+  }
+
+  /** True when the theme uses the chunky pixel style. */
+  get _pixel() { return this.theme.style === 'pixel'; }
+
+  /**
+   * Pixel-style bevelled box: dark outline, light top/left edge, dark
+   * bottom/right edge. `inset` swaps the edges (pressed buttons, fields).
+   * @param {number} x @param {number} y @param {number} w @param {number} h
+   * @param {import('../gfx/color.js').ColorLike} base @param {boolean} [inset]
+   */
+  bevel(x, y, w, h, base, inset = false) {
+    const b = this.batch, u = this.theme.bevel || 2;
+    const hi = mix(base, '#ffffff', 0.22), lo = mix(base, '#000000', 0.4);
+    b.rect(x, y, w, h, this.theme.colors.outline || '#000000');
+    b.rect(x + u, y + u, w - u * 2, h - u * 2, base);
+    b.rect(x + u, y + u, w - u * 2, u, inset ? lo : hi);
+    b.rect(x + u, y + u, u, h - u * 2, inset ? lo : hi);
+    b.rect(x + u, y + h - u * 2, w - u * 2, u, inset ? hi : lo);
+    b.rect(x + w - u * 2, y + u, u, h - u * 2, inset ? hi : lo);
   }
 
   // --- widgets -----------------------------------------------------------------------
@@ -272,7 +303,8 @@ export class UI {
     if (hover || (focused && this.navMode)) bg = o.primary ? C.primaryHover : o.danger ? C.danger : C.buttonHover;
     if (pressed) bg = C.buttonActive;
     const b = this.batch;
-    b.rect(r.x, r.y + (pressed ? 1 : 0), r.w, r.h, o.disabled ? alpha(bg, 0.4) : bg, t.radius);
+    if (this._pixel) this.bevel(r.x, r.y, r.w, r.h, o.disabled ? mix(bg, '#000000', 0.35) : bg, pressed);
+    else b.rect(r.x, r.y + (pressed ? 1 : 0), r.w, r.h, o.disabled ? alpha(bg, 0.4) : bg, t.radius);
     if (focused && this.navMode) this._focusRing(r, t.radius);
     b.text(label, r.x + r.w / 2, r.y + r.h / 2 + (pressed ? 1 : 0), {
       size: o.size || t.fontSize, font: t.font, weight: t.weight, align: 'center', baseline: 'middle',
@@ -333,8 +365,13 @@ export class UI {
     }
     this._fieldValues.set(fid, value);
     const b = this.batch;
-    b.rect(r.x, r.y, r.w, r.h, C.field, t.radius * 0.7);
-    b.rectOutline(r.x, r.y, r.w, r.h, editing ? C.focus : C.fieldBorder, editing ? 2 : 1, t.radius * 0.7);
+    if (this._pixel) {
+      this.bevel(r.x, r.y, r.w, r.h, C.field, true);
+      if (editing) b.rectOutline(r.x, r.y, r.w, r.h, C.focus, t.bevel || 2);
+    } else {
+      b.rect(r.x, r.y, r.w, r.h, C.field, t.radius * 0.7);
+      b.rectOutline(r.x, r.y, r.w, r.h, editing ? C.focus : C.fieldBorder, editing ? 2 : 1, t.radius * 0.7);
+    }
     const shown = o.password ? '•'.repeat(value.length) : value;
     const pad = 12, ty = r.y + r.h / 2;
     const fo = { size: t.fontSize, font: t.font, weight: 500, baseline: /** @type {'middle'} */ ('middle'), color: C.text };
@@ -349,7 +386,10 @@ export class UI {
         const x0 = b.measureText(shown.slice(0, s0), fo).width, x1 = b.measureText(shown.slice(0, s1), fo).width;
         b.rect(r.x + pad + x0 - scroll, r.y + 8, x1 - x0, r.h - 16, C.selection);
       }
-      if (Math.floor(this.time * 2) % 2 === 0) b.rect(r.x + pad + cx - scroll, r.y + 9, 2, r.h - 18, C.text);
+      if (Math.floor(this.time * 2) % 2 === 0) {
+        if (this._pixel) { const u = b.pixelUnit(t.fontSize); b.rect(r.x + pad + cx - scroll + u, ty - 3.5 * u, 5 * u, 7 * u, alpha(C.text, 0.7)); }
+        else b.rect(r.x + pad + cx - scroll, r.y + 9, 2, r.h - 18, C.text);
+      }
     }
     if (shown) b.text(shown, r.x + pad - scroll, ty, fo);
     else if (o.placeholder) b.text(o.placeholder, r.x + pad, ty, { ...fo, color: C.dim });
@@ -372,9 +412,15 @@ export class UI {
     if ((this.active === id && p.released && hover) || (focused && this._activate)) value = !value;
     const s = r.h * 0.7, by = r.y + (r.h - s) / 2;
     const box = { x: r.x, y: by, w: s, h: s };
-    this.batch.rect(box.x, box.y, s, s, value ? C.primary : C.field, t.radius * 0.5);
-    this.batch.rectOutline(box.x, box.y, s, s, value ? C.primary : C.fieldBorder, 1, t.radius * 0.5);
-    if (value) {
+    if (this._pixel) {
+      this.bevel(box.x, box.y, s, s, C.field, true);
+      const u = (t.bevel || 2) * 2;
+      if (value) this.batch.rect(box.x + u, box.y + u, s - u * 2, s - u * 2, C.primary);
+    } else {
+      this.batch.rect(box.x, box.y, s, s, value ? C.primary : C.field, t.radius * 0.5);
+      this.batch.rectOutline(box.x, box.y, s, s, value ? C.primary : C.fieldBorder, 1, t.radius * 0.5);
+    }
+    if (value && !this._pixel) {
       this.batch.line(box.x + s * 0.25, box.y + s * 0.52, box.x + s * 0.43, box.y + s * 0.7, C.primaryText, 2.5);
       this.batch.line(box.x + s * 0.43, box.y + s * 0.7, box.x + s * 0.76, box.y + s * 0.3, C.primaryText, 2.5);
     }
@@ -410,9 +456,16 @@ export class UI {
     const ty = r.y + r.h / 2;
     const b = this.batch;
     b.text(label, r.x, ty, { size: t.fontSize, font: t.font, weight: t.weight, baseline: 'middle', color: C.text });
-    b.rect(track.x, ty - 3, track.w, 6, C.track, 3);
-    b.rect(track.x, ty - 3, track.w * f, 6, C.accent, 3);
-    b.circle(track.x + track.w * f, ty, 9, focused && this.navMode ? C.focus : C.text);
+    if (this._pixel) {
+      const u = t.bevel || 2;
+      this.bevel(track.x, ty - u * 3, track.w, u * 6, C.track, true);
+      b.rect(track.x + u, ty - u, (track.w - u * 2) * f, u * 2, C.accent);
+      this.bevel(track.x + track.w * f - u * 4, ty - u * 6, u * 8, u * 12, focused && this.navMode ? C.focus : C.button);
+    } else {
+      b.rect(track.x, ty - 3, track.w, 6, C.track, 3);
+      b.rect(track.x, ty - 3, track.w * f, 6, C.accent, 3);
+      b.circle(track.x + track.w * f, ty, 9, focused && this.navMode ? C.focus : C.text);
+    }
     b.text(o.format ? o.format(value) : String(Math.round(value * 100) / 100), r.x + r.w, ty,
       { size: t.fontSize * 0.9, font: t.font, weight: t.weight, baseline: 'middle', align: 'right', color: C.dim });
     return value;
@@ -422,6 +475,12 @@ export class UI {
   progress(f, o = {}) {
     const t = this.theme;
     const r = this.alloc(o.height || 10);
+    if (this._pixel) {
+      const u = t.bevel || 2;
+      this.bevel(r.x, r.y, r.w, r.h, t.colors.track, true);
+      this.batch.rect(r.x + u * 2, r.y + u * 2, (r.w - u * 4) * Math.max(0, Math.min(1, f)), r.h - u * 4, o.color || t.colors.accent);
+      return;
+    }
     this.batch.rect(r.x, r.y, r.w, r.h, t.colors.track, r.h / 2);
     this.batch.rect(r.x, r.y, r.w * Math.max(0, Math.min(1, f)), r.h, o.color || t.colors.accent, r.h / 2);
   }
