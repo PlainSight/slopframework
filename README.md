@@ -39,7 +39,9 @@ deploy/deploy.sh user@your-vm
 
 `deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then copies the result to `/srv/slop` with rsync or scp and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
 
-To set up nginx the first time, follow the comments in `deploy/nginx.conf`. Use HTTPS (for example certbot): password claim and login hash on the client with WebCrypto, which browsers only allow in a secure context.
+To set up nginx the first time, follow the comments in `deploy/nginx.conf`.
+
+HTTPS is optional for guests: the guest cookie works over plain HTTP and keeps a player's identity on that browser. Claiming an account (username and password, which is what lets a player sign in on another computer) needs HTTPS, for example via certbot, because the client hashes the password with WebCrypto, which browsers only allow in a secure context. Over HTTP the account panel says so instead of claiming.
 
 URL layout:
 
