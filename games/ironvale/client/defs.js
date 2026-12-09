@@ -54,7 +54,8 @@ export const B_MAIN = 0, B_SUPPLY = 1, B_EXTRACT = 2, B_PROD = 3, B_TECH = 4;
 export const BLDS = [
   // Forge
   { name: 'Command Hall', race: 0, role: B_MAIN, key: 'C', w: 4, h: 4, hp: 1500, armor: 1, ore: 400, flux: 0, time: 1200, supply: 10, drop: true, trains: [0], req: -1, sight: 10,
-    desc: 'Main base. Trains Riggers; ore and flux are delivered here.' },
+    gun: { range: 1536, dmg: 8, cd: 30 },
+    desc: 'Main base. Trains Riggers; ore and flux are delivered here. A mounted gun covers the base against ground units.' },
   { name: 'Supply Depot', race: 0, role: B_SUPPLY, key: 'S', w: 2, h: 2, hp: 400, armor: 1, ore: 100, flux: 0, time: 400, supply: 8, drop: false, trains: [], req: -1, sight: 6,
     desc: '+8 supply.' },
   { name: 'Refinery', race: 0, role: B_EXTRACT, key: 'R', w: 3, h: 3, hp: 500, armor: 1, ore: 75, flux: 0, time: 400, supply: 0, drop: false, trains: [], req: -1, sight: 6,

@@ -621,6 +621,7 @@ function updateBuilding(s, b) {
     }
     return;
   }
+  if (d.gun) turret(s, b, d.gun);
   if (!b.prod.length) return;
   const ut = UNITS[b.prod[0]];
   if (b.pprog === 0) {
@@ -640,6 +641,22 @@ function updateBuilding(s, b) {
       else u.order = { t: O_MOVE, x: b.rally.x, y: b.rally.y, n: 1 };
     }
   }
+}
+
+/** Armed structures (Forge Command Hall): shoot the nearest hostile ground unit in range. */
+function turret(s, b, g) {
+  if (b.cd > 0) { b.cd--; return; }
+  let best = null, bd = INF;
+  near(s, b.x, b.y, g.range + 4 * T, (e) => {
+    if (!e.alive || e.kind !== K_UNIT || e.inside || e.owner < 0 || e.team === b.team || isAir(e)) return;
+    const d = edgeDist(b, e);
+    if (d <= g.range && (d < bd || (d === bd && e.id < best.id))) { best = e; bd = d; }
+  });
+  if (!best) return;
+  b.cd = g.cd;
+  b.shot = best.id;
+  s.events.push({ k: 'shot', a: b.id, t: best.id, x: best.x, y: best.y });
+  damage(s, b, best, g.dmg);
 }
 
 /** A Rigger that finishes an extractor starts harvesting it. */

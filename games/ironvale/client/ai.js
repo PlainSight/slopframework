@@ -89,6 +89,14 @@ export class CPU {
     const pendingBuild = (role) => workers.some((w) => w.order.t === O_BUILD && BLDS[w.order.b].role === role) || blds.some((b) => !b.done && BLDS[b.type].role === role);
     const typeOf = (role) => BLDS.findIndex((b) => b.race === race && b.role === role);
     let ore = P.ore, flux = P.flux;
+    // Danger: a hostile army heading our way that outnumbers ours. Stop teching and droning and
+    // spend everything on units until it is dealt with.
+    let near = 0;
+    for (const e of s.ents) {
+      if (!e.alive || e.kind !== K_UNIT || e.owner < 0 || e.team === P.team || UNITS[e.type].role === WORKER) continue;
+      if (Math.hypot(e.x - main.x, e.y - main.y) < 28 * T) near += UNITS[e.type].supply;
+    }
+    const danger = near > 0 && near >= army.reduce((n, u) => n + UNITS[u.type].supply, 0) * 0.8;
 
     // 1. Economy: idle workers mine; extractors get three each.
     section('eco');
@@ -106,11 +114,24 @@ export class CPU {
       const node = this.pickOre(s, drop);
       if (node) push(encode.gather([w.id], node.id));
     }
+    // 5. Army production (first, when in danger).
+    const produce = () => {
+      section('prod');
+      for (const b of blds) {
+        if (!b.done || !BLDS[b.type].trains.length || BLDS[b.type].role === B_MAIN || b.prod.length >= 2) continue;
+        const t = this.pickUnit(s, b, army);
+        if (t >= 0 && ore >= UNITS[t].ore && flux >= UNITS[t].flux && P.used + UNITS[t].supply <= P.cap) {
+          push(encode.train(b.id, t));
+          ore -= UNITS[t].ore; flux -= UNITS[t].flux;
+        }
+      }
+    };
+    if (danger) produce();
     // 2. Workers.
     section('workers');
     const wantWorkers = Math.min(this.L.workers * mains.filter((b) => b.done).length, this.L.workers + 8);
     for (const m of mains) {
-      if (m.done && m.prod.length === 0 && workers.length < wantWorkers && ore >= 50 && P.used < P.cap) {
+      if (m.done && m.prod.length === 0 && !danger && workers.length < wantWorkers && ore >= 50 && P.used < P.cap) {
         push(encode.train(m.id, workerOf(race)));
         ore -= 50;
       }
@@ -121,12 +142,26 @@ export class CPU {
     if (P.cap < SUPPLY_CAP && P.cap - P.used <= 2 + prodCount * 2 && !pendingBuild(B_SUPPLY) && ore >= cost(B_SUPPLY).ore) {
       if (this.build(s, sink, workers, main, typeOf(B_SUPPLY))) ore -= cost(B_SUPPLY).ore;
     }
+    // Forge structures stall when their Rigger dies: send another to finish them.
+    if (race === 0) {
+      for (const b of blds) {
+        if (b.done) continue;
+        const cur = s.ents[b.builder];
+        if (cur && cur.alive && cur.order.t === O_CONSTRUCT && cur.order.id === b.id) continue;
+        if (workers.some((w) => w.order.t === O_BUILD && w.order.tx === b.tx && w.order.ty === b.ty)) continue;
+        const w = this.freeWorker(workers, b.x, b.y);
+        if (w) push(encode.build(w.id, b.type, b.tx, b.ty));
+      }
+    }
     // 4. Build order.
     section('build');
     const wantProd = this.L.prod + (P.mined > 4000 ? 1 : 0);
     const prodOre = cost(B_PROD).ore;
     if (workers.length >= this.L.prodAt && count(B_PROD) < 1 && ore >= prodOre && !pendingBuild(B_PROD)) {
       if (this.build(s, sink, workers, main, typeOf(B_PROD))) ore -= prodOre;
+    } else if (danger) {
+      // Hold: no tech or expansion; a second production building if ore is piling up.
+      if (count(B_PROD) < 2 && ore >= prodOre + 100 && !pendingBuild(B_PROD) && this.build(s, sink, workers, main, typeOf(B_PROD))) ore -= prodOre;
     } else if (this.L.extractor && workers.length >= 13 && count(B_EXTRACT) < (this.L.tech ? 1 + (mains.length > 1 ? 1 : 0) : 1) && ore >= cost(B_EXTRACT).ore && !pendingBuild(B_EXTRACT)) {
       if (this.buildExtractor(s, sink, workers, main, typeOf(B_EXTRACT))) ore -= cost(B_EXTRACT).ore;
     } else if (this.L.tech && count(B_PROD) >= 1 && blds.some((b) => b.done && BLDS[b.type].role === B_PROD) && count(B_TECH) < 1 && ore >= cost(B_TECH).ore && flux >= cost(B_TECH).flux && !pendingBuild(B_TECH)) {
@@ -140,16 +175,7 @@ export class CPU {
         if (w) { push(encode.build(w.id, typeOf(B_MAIN), site[0], site[1])); ore -= BLDS[typeOf(B_MAIN)].ore; }
       }
     }
-    // 5. Army production.
-    section('prod');
-    for (const b of blds) {
-      if (!b.done || !BLDS[b.type].trains.length || BLDS[b.type].role === B_MAIN || b.prod.length >= 2) continue;
-      const t = this.pickUnit(s, b, army);
-      if (t >= 0 && ore >= UNITS[t].ore && flux >= UNITS[t].flux && P.used + UNITS[t].supply <= P.cap) {
-        push(encode.train(b.id, t));
-        ore -= UNITS[t].ore; flux -= UNITS[t].flux;
-      }
-    }
+    if (!danger) produce();
     // 6. Army control.
     this.control(s, sec.ctl, army, blds, main);
     // Priority when actions are scarce: fight, produce, workers, supply, build, then mining.
