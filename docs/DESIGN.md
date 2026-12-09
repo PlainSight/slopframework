@@ -282,8 +282,17 @@ size so menus and the game share one pixel grid.
 
 ## Ironvale
 
-* 1v1 RTS on a generated, point-symmetric 64×64 map (rock blobs, ore fields,
-  flux vents, expansion sites). 20 sim ticks/s, one lockstep turn per 2 ticks.
+* Modes: 1v1 (room kind `match`), 2v2 (`team`) and free-for-all for 3–4
+  players (`ffa`). Two players get a point-symmetric 64×64 map; three or four
+  get an 80×80 map that mirrors one quadrant across both axes, a base in each
+  corner. Maps are generated from the seed (rock blobs, ore fields, flux vents,
+  expansion sites). 20 sim ticks/s, one lockstep turn per 2 ticks.
+* Teams are sim params (`teams[slot]`; FFA puts everyone on their own team).
+  2v2 teammates start on the same side. Allies can't hit each other and share
+  vision. A player with no buildings left, or who surrenders, is eliminated and
+  their remaining units and buildings are destroyed; the match ends when one
+  team is left. Placings: the winning team first, then by when each team was
+  knocked out.
 * The sim (`games/ironvale/client/sim.js`) is integer-only: positions in 1/256
   tiles, `Math.trunc` division, integer square roots, no trigonometry. Movement
   uses cached Dijkstra flow fields per goal plus a spatial hash for separation.
@@ -299,8 +308,12 @@ size so menus and the game share one pixel grid.
   lockstep game), with explored terrain and remembered buildings.
 * Commands are small binary messages (`cmd.js`); the server validates only
   their size. The CPU (`ai.js`) issues the same commands as a player.
-* Server: lobby with race picks, `StartLockstep` with a random seed, results
-  agreed by the clients, Glicko-2 ratings.
+* Server: lobby with race (and, in 2v2, team) picks, `StartLockstep` with a
+  random seed. The server never decides who won: every client reports
+  `{winner, places}` from its own sim, and the room accepts it once all
+  remaining players agree (disagreement means "disputed", unrated). Ratings
+  are Glicko-2 by placing; in 2v2 teammates are not rated against each other
+  (`rating.Entry.Team`). All modes share one leaderboard.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

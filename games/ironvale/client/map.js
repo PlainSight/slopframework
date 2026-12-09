@@ -1,8 +1,14 @@
-// Ironvale map generator: deterministic from a seed, point-symmetric so both
-// players get identical bases. Returns tile data; the sim turns resources
-// into entities.
+// Ironvale map generator: deterministic from a seed and symmetric so every
+// player gets an identical base. Two-player maps are point-symmetric (180°
+// rotation); four-player maps mirror the top-left quadrant across both axes,
+// one base per corner. Returns tile data; the sim turns resources into
+// entities.
 
 export const MAP_W = 64, MAP_H = 64;
+/** Map size by number of bases. */
+export const mapSize = (bases) => (bases > 2 ? 80 : 64);
+/** Number of bases a map for n players has. */
+export const basesFor = (n) => (n > 2 ? 4 : 2);
 
 /** mulberry32: deterministic 32-bit PRNG (integers only). */
 export function rng(seed) {
@@ -16,7 +22,7 @@ export function rng(seed) {
   };
 }
 
-// Layout for the top-left player; the other half is the 180° rotation.
+// Layout for the top-left player; the others are its mirror images.
 const MAIN = { x: 8, y: 8 };
 const BASE_ORE = [[3, 6], [3, 7], [3, 8], [3, 9], [3, 10], [3, 11], [4, 12], [4, 5]];
 const BASE_VENT = [9, 2];
@@ -24,31 +30,43 @@ const EXPANSIONS = [
   { site: [24, 8], ore: [[21, 3], [22, 3], [23, 3], [24, 3], [25, 3], [26, 3], [27, 4]], vent: [30, 9] },
   { site: [8, 24], ore: [[3, 21], [3, 22], [3, 23], [3, 24], [3, 25], [3, 26], [4, 27]], vent: [9, 30] },
 ];
-const CENTER_ORE = [[29, 31], [29, 32], [30, 30], [30, 33]];
+// Ore near the middle, as offsets from the centre tile.
+const CENTER_ORE = [[-3, -1], [-3, 0], [-2, -2], [-2, 1]];
 
 /**
  * @param {number} seed
+ * @param {number} [bases] 2 or 4
  * @returns {{W: number, H: number, rock: Uint8Array, ore: number[][], vents: number[][],
  *   starts: number[][], sites: number[][]}}
  */
-export function generateMap(seed) {
+export function generateMap(seed, bases = 2) {
   for (let attempt = 0; attempt < 50; attempt++) {
-    const m = tryMap((seed + attempt * 7919) >>> 0);
+    const m = tryMap((seed + attempt * 7919) >>> 0, bases);
     if (m) return m;
   }
-  return tryMap(seed, true);
+  return tryMap(seed, bases, true);
 }
 
-function tryMap(seed, noRocks = false) {
-  const W = MAP_W, H = MAP_H;
+function tryMap(seed, bases, noRocks = false) {
+  const four = bases > 2;
+  const W = mapSize(bases), H = W;
   const R = rng(seed);
   const rock = new Uint8Array(W * H);
   const keep = new Uint8Array(W * H); // tiles that must stay open
-  const mir = (x, y) => [W - 1 - x, H - 1 - y];
+  // Symmetries: tile (x, y) -> its images. Starts are listed in this order:
+  // 2 bases: top-left, bottom-right. 4 bases: top-left, top-right, bottom-left, bottom-right.
+  const tf = four
+    ? [(x, y) => [x, y], (x, y) => [W - 1 - x, y], (x, y) => [x, H - 1 - y], (x, y) => [W - 1 - x, H - 1 - y]]
+    : [(x, y) => [x, y], (x, y) => [W - 1 - x, H - 1 - y]];
+  /** Origin of the image of a w×h rectangle at (x, y) under transform k. */
+  const rectImg = (k, x, y, w, h) => {
+    const [ax, ay] = tf[k](x, y), [bx, by] = tf[k](x + w - 1, y + h - 1);
+    return [Math.min(ax, bx), Math.min(ay, by)];
+  };
   const ore = [], vents = [], starts = [], sites = [];
   const markKeep = (x, y, w, h, pad) => {
     for (let ty = y - pad; ty < y + h + pad; ty++) for (let tx = x - pad; tx < x + w + pad; tx++) {
-      if (tx >= 0 && ty >= 0 && tx < W && ty < H) { keep[ty * W + tx] = 1; const [mx, my] = mir(tx, ty); keep[my * W + mx] = 1; }
+      if (tx >= 0 && ty >= 0 && tx < W && ty < H) for (const f of tf) { const [mx, my] = f(tx, ty); keep[my * W + mx] = 1; }
     }
   };
   // Resources and base sites, mirrored.
@@ -66,29 +84,31 @@ function tryMap(seed, noRocks = false) {
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     markKeep(x0, y0, Math.max(...xs) - x0 + 1, Math.max(...ys) - y0 + 1, 2);
   }
-  for (const [x, y] of CENTER_ORE) addOre(x, y);
-  markKeep(27, 28, 10, 8, 1);
+  const c = W >> 1;
+  for (const [dx, dy] of CENTER_ORE) addOre(c + dx, c + dy);
+  markKeep(c - 5, c - 4, 10, 8, 1);
   const n0 = ore.length, v0 = vents.length, s0 = sites.length;
-  for (let i = 0; i < n0; i++) ore.push(mir(ore[i][0], ore[i][1]));
-  for (let i = 0; i < v0; i++) { const [x, y] = mir(vents[i][0] + 2, vents[i][1] + 2); vents.push([x, y]); }
-  for (let i = 0; i < s0; i++) { const [x, y] = mir(sites[i][0] + 3, sites[i][1] + 3); sites.push([x, y]); }
-  { const [x, y] = mir(MAIN.x + 3, MAIN.y + 3); starts.push([x, y]); }
+  for (let k = 1; k < tf.length; k++) {
+    for (let i = 0; i < n0; i++) ore.push(tf[k](ore[i][0], ore[i][1]));
+    for (let i = 0; i < v0; i++) vents.push(rectImg(k, vents[i][0], vents[i][1], 3, 3));
+    for (let i = 0; i < s0; i++) sites.push(rectImg(k, sites[i][0], sites[i][1], 4, 4));
+    starts.push(rectImg(k, MAIN.x, MAIN.y, 4, 4));
+  }
 
-  // Rock outcrops: random blobs in the top-left half, mirrored.
+  // Rock outcrops: random blobs in the top-left half (quadrant on 4-base maps), mirrored.
   if (!noRocks) {
-    const blobs = 16 + (R() % 6);
+    const blobs = four ? 14 + (R() % 6) : 16 + (R() % 6);
     for (let b = 0; b < blobs; b++) {
       let cx = R() % W, cy = R() % H;
-      if (cx + cy > W - 4) { cx = W - 1 - cx; cy = H - 1 - cy; } // keep to the near half
+      if (four) { cx = R() % (W >> 1); cy = R() % (H >> 1); }
+      else if (cx + cy > W - 4) { cx = W - 1 - cx; cy = H - 1 - cy; } // keep to the near half
       const size = 4 + (R() % 9);
       let x = cx, y = cy;
       for (let k = 0; k < size; k++) {
         for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
           const tx = x + dx, ty = y + dy;
           if (tx < 1 || ty < 1 || tx >= W - 1 || ty >= H - 1 || keep[ty * W + tx]) continue;
-          rock[ty * W + tx] = 1;
-          const [mx, my] = mir(tx, ty);
-          rock[my * W + mx] = 1;
+          for (const f of tf) { const [mx, my] = f(tx, ty); rock[my * W + mx] = 1; }
         }
         const d = R() % 4;
         x += d === 0 ? 1 : d === 1 ? -1 : 0;

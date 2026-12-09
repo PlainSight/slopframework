@@ -5,9 +5,9 @@ import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture,
   createTheme, defaultTheme,
 } from '../lib/slop/index.js';
-import { ironvaleSim, K_UNIT, K_BLD, K_ORE, K_VENT, O_IDLE, O_GATHER, O_BUILD, O_CONSTRUCT, canPlace, techOK, edgeDist } from './sim.js';
+import { ironvaleSim, K_UNIT, K_BLD, K_ORE, K_VENT, O_IDLE, O_CONSTRUCT, canPlace, techOK, placings } from './sim.js';
 import { encode } from './cmd.js';
-import { T, UNITS, BLDS, RACES, SLOT_COLORS, TICK_RATE, TICKS_PER_TURN, WORKER, B_EXTRACT, buildList, mainOf } from './defs.js';
+import { T, UNITS, BLDS, RACES, SLOT_COLORS, TICK_RATE, TICKS_PER_TURN, WORKER, B_EXTRACT, buildList } from './defs.js';
 import { CPU } from './ai.js';
 import { TS, View, Fog, FX, Minimap, drawWorld, drawFog, drawUnitBody, hpBar } from './render.js';
 
@@ -36,7 +36,17 @@ let busy = false;
 let joinCode = '';
 let rooms = [];
 let leaderboard = null;
-const skirmish = { race: 0, cpuRace: 1, level: 'normal' };
+/** Skirmish setup. cpuRace -1 = random per CPU. */
+const skirmish = { mode: '1v1', race: 0, cpuRace: -1, level: 'normal' };
+/** Match modes: room kind on the server, players, teams by slot (null = everyone for themselves). */
+const MODES = {
+  '1v1': { kind: 'match', label: '1v1', players: 2, teams: null },
+  '2v2': { kind: 'team', label: '2v2', players: 4, teams: [0, 1, 0, 1] },
+  ffa3: { kind: 'ffa', label: 'FFA (3)', players: 3, teams: null },
+  ffa4: { kind: 'ffa', label: 'FFA (4)', players: 4, teams: null },
+};
+const KIND_LABEL = { match: '1v1', team: '2v2', ffa: 'Free-for-all' };
+let onlineMode = 'match';
 let showDebug = false;
 
 /** The match being shown (local, online, observed, or the menu's attract game). */
@@ -106,6 +116,7 @@ function newGame(kind, sess, slot, names) {
     ended: false, reported: false, result: null, menu: false,
     drag: null, pan: null, lastClick: { t: 0, id: -1 }, lastGroup: { n: -1, t: 0 },
     vision: -1, hover: -1, lastAlert: -10, fogDirty: true, minimapAt: 0, seenOver: false,
+    /** we were eliminated but the match goes on */ out: false, outShown: false,
   };
   sess.on('tick', () => onTick(g));
   // Start the camera on our base (observers: player 1's).
@@ -117,13 +128,19 @@ function newGame(kind, sess, slot, names) {
 
 function startCPU() {
   const seed = (Math.random() * 2 ** 32) >>> 0;
-  const races = [skirmish.race, skirmish.cpuRace];
+  const mode = MODES[skirmish.mode];
   const me = id.account ? id.account.name : 'You';
-  const slots = [{ slot: 0, id: 'me', name: me }, { slot: 1, id: 'cpu', name: `CPU (${skirmish.level})` }];
-  const sess = new LocalLockstep(ironvaleSim, { params: { seed, races }, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  const races = [skirmish.race], slots = [{ slot: 0, id: 'me', name: me }];
+  for (let i = 1; i < mode.players; i++) {
+    races.push(skirmish.cpuRace >= 0 ? skirmish.cpuRace : Math.random() < 0.5 ? 0 : 1);
+    const ally = mode.teams && mode.teams[i] === mode.teams[0];
+    slots.push({ slot: i, id: 'cpu' + i, name: `${ally ? 'Ally' : 'CPU'} ${i} (${skirmish.level})` });
+  }
+  const params = { seed, races, teams: mode.teams || races.map((_, i) => i), mode: skirmish.mode };
+  const sess = new LocalLockstep(ironvaleSim, { params, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   endGame();
   G = newGame('cpu', sess, 0, slots.map((s) => s.name));
-  G.cpus = [new CPU(1, skirmish.level)];
+  for (let i = 1; i < mode.players; i++) G.cpus.push(new CPU(i, skirmish.level));
   screen = 'game';
 }
 
@@ -144,12 +161,14 @@ function endGame() {
 
 function startAttract() {
   const seed = (Math.random() * 2 ** 32) >>> 0;
-  const races = [Math.random() < 0.5 ? 0 : 1, Math.random() < 0.5 ? 0 : 1];
-  const slots = [{ slot: 0, id: 'a', name: 'A' }, { slot: 1, id: 'b', name: 'B' }];
-  const sess = new LocalLockstep(ironvaleSim, { params: { seed, races }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  const mode = MODES[['1v1', '1v1', '2v2', 'ffa4'][Math.floor(Math.random() * 4)]];
+  const races = [], slots = [];
+  for (let i = 0; i < mode.players; i++) { races.push(Math.random() < 0.5 ? 0 : 1); slots.push({ slot: i, id: 'p' + i, name: 'P' + (i + 1) }); }
+  const params = { seed, races, teams: mode.teams || races.map((_, i) => i) };
+  const sess = new LocalLockstep(ironvaleSim, { params, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   sess.speed = 2;
-  attract = newGame('attract', sess, -1, ['A', 'B']);
-  attract.cpus = [new CPU(0, 'hard'), new CPU(1, 'hard')];
+  attract = newGame('attract', sess, -1, slots.map((x) => x.name));
+  attract.cpus = slots.map((x) => new CPU(x.slot, 'hard'));
   attract.view.zoom = 0.8;
 }
 
@@ -194,6 +213,10 @@ function onTick(g) {
       case 'trained': if (mine(ev.owner)) sfx.ready(); break;
       case 'built': if (mine(ev.owner)) { sfx.built(); pushMsg(`${BLDS[ev.type].name} complete`, '#7ed957'); } break;
       case 'morph': g.sel.delete(ev.id); break;
+      case 'out':
+        if (ev.p === g.slot) { g.out = true; g.sel.clear(); g.mode = null; }
+        else if (g.kind !== 'attract') pushMsg(`${g.names[ev.p]} has been eliminated`, SLOT_COLORS[ev.p]);
+        break;
       case 'over': break;
     }
   }
@@ -210,7 +233,18 @@ const onScreen = (g, x, y) => { const v = g.view, px = v.sx(x), py = v.sy(y); re
 // --- helpers ------------------------------------------------------------------------------------
 
 const ent = (g, i) => g.sess.state.ents[i];
-const isMine = (g, e) => e && e.owner === g.slot && g.slot >= 0;
+const isMine = (g, e) => e && e.owner === g.slot && g.slot >= 0 && !g.out;
+/** Is e an enemy of the local player (anything owned, for observers)? */
+const isEnemy = (g, e) => e && e.owner >= 0 && (g.slot < 0 || e.team !== g.sess.state.players[g.slot].team);
+/** Slots on the local player's team (including themselves). */
+const allies = (g) => (g.slot < 0 ? [] : g.sess.state.players.map((P, i) => (P.team === g.sess.state.players[g.slot].team ? i : -1)).filter((i) => i >= 0));
+const teamOf = (g, slot) => g.sess.state.players[slot].team;
+/** Display name of a winning team. */
+function winnerName(g, team) {
+  const s = g.sess.state;
+  const names = s.players.map((P, i) => (P.team === team ? g.names[i] : null)).filter(Boolean);
+  return names.join(' & ');
+}
 function selected(g) {
   const out = [];
   for (const i of g.sel) { const e = ent(g, i); if (e && e.alive && !(e.kind === K_UNIT && e.inside && !isMine(g, e))) out.push(e); else g.sel.delete(i); }
@@ -240,7 +274,7 @@ function pick(g, px, py) {
 }
 
 function send(g, data) {
-  if (g.slot < 0) return;
+  if (g.slot < 0 || g.out) return;
   g.sess.send(data);
 }
 
@@ -261,7 +295,7 @@ function smartCommand(g, px, py, queue) {
   if (units.length) {
     const ids = units.map((u) => u.id);
     const workers = units.filter((u) => UNITS[u.type].role === WORKER).map((u) => u.id);
-    if (t && t.owner >= 0 && t.owner !== g.slot && t.kind !== K_ORE) {
+    if (t && isEnemy(g, t) && t.kind !== K_ORE) {
       const tAir = t.kind === K_UNIT && UNITS[t.type].air;
       const can = units.filter((u) => (tAir ? UNITS[u.type].hitsAir : UNITS[u.type].hitsGround));
       if (can.length) send(g, encode.attack(can.map((u) => u.id), t.id, queue));
@@ -304,7 +338,7 @@ function attackAt(g, px, py, queue) {
   if (!units.length) return;
   const t = pick(g, px, py);
   const ids = units.map((u) => u.id);
-  if (t && t.owner >= 0 && t.owner !== g.slot) send(g, encode.attack(ids, t.id, queue));
+  if (t && isEnemy(g, t)) send(g, encode.attack(ids, t.id, queue));
   else send(g, encode.amove(ids, Math.round(g.view.wx(px)), Math.round(g.view.wy(py)), queue));
   g.markers.push({ x: g.view.wx(px), y: g.view.wy(py), t: app.time, c: '#ff4f4f' });
 }
@@ -350,7 +384,7 @@ function placeBuilding(g, px, py, queue) {
  * @returns {{key: string, label: string, icon?: any, ore?: number, flux?: number, tip: string, err?: string, run: () => void}[]}
  */
 function cardButtons(g) {
-  if (g.slot < 0) return [];
+  if (g.slot < 0 || g.out) return [];
   const s = g.sess.state, P = s.players[g.slot];
   const units = myUnits(g), blds = myBlds(g);
   const out = [];
@@ -431,7 +465,7 @@ function gameInput(g, dt, hud) {
     const home = s.ents.find((e) => e.alive && e.kind === K_BLD && e.owner === Math.max(0, g.slot) && BLDS[e.type].role === 0) || s.ents.find((e) => e.alive && e.kind === K_BLD && e.owner === Math.max(0, g.slot));
     if (home) v.centerOn(home.x, home.y + 3 * T);
   }
-  if (g.slot < 0 && input.pressed('Tab')) g.vision = g.vision >= s.players.length - 1 ? -1 : g.vision + 1;
+  if ((g.slot < 0 || g.out) && input.pressed('Tab')) g.vision = g.vision >= s.players.length - 1 ? -1 : g.vision + 1;
 
   // Control groups.
   for (let n = 0; n <= 9; n++) {
@@ -537,17 +571,34 @@ function drawHUD(g, width, height) {
   const y0 = height - BAR;
   const rects = [];
   // Top bar.
-  const viewer = g.slot >= 0 ? g.slot : g.vision;
+  const watching = g.slot < 0 || g.out;
+  const viewer = !watching ? g.slot : g.vision;
   b.rect(0, 0, width, 34, '#0d110cdd');
   rects.push({ x: 0, y: 0, w: width, h: 34 });
   if (viewer >= 0) {
-    const P = s.players[viewer];
-    resBar(b, width - 420, 8, P, SLOT_COLORS[viewer]);
-  } else {
+    resBar(b, width - 420, 8, s.players[viewer], SLOT_COLORS[viewer], watching ? g.names[viewer] : '');
+  } else if (s.players.length === 2) {
     s.players.forEach((P, i) => resBar(b, width / 2 - 360 + i * 470, 8, P, SLOT_COLORS[i], g.names[i]));
+  } else {
+    // Compact: one panel row per player under the bar.
+    s.players.forEach((P, i) => {
+      const y = 40 + i * 22;
+      b.rect(width - 300, y - 2, 292, 21, '#0d110ccc', 3);
+      b.text(g.names[i], width - 292, y, { size: 13, weight: 700, color: P.alive ? SLOT_COLORS[i] : '#666666', maxWidth: 110 });
+      if (P.alive) b.text(`${P.ore} ore · ${P.flux} flux · ${P.used}/${P.cap}`, width - 14, y, { size: 13, align: 'right', color: '#c9d6bd' });
+      else b.text('eliminated', width - 14, y, { size: 13, align: 'right', color: '#666666' });
+    });
   }
   b.text(fmtTime(s.tick), 16, 9, { size: 16, weight: 700, color: '#f3e2c2' });
-  if (g.slot < 0 && g.kind !== 'attract') b.text(`Observing · Tab: vision (${g.vision < 0 ? 'all' : g.names[g.vision]})`, 16, 42, { size: 13, color: '#9fb08f' });
+  if (watching && g.kind !== 'attract') b.text(`${g.out ? 'Eliminated — spectating' : 'Observing'} · Tab: vision (${g.vision < 0 ? 'all' : g.names[g.vision]})`, 16, 42, { size: 13, color: '#9fb08f' });
+  else if (g.kind !== 'attract' && s.players.length > 2) {
+    // Teammates / opponents at a glance.
+    s.players.forEach((P, i) => {
+      if (i === g.slot) return;
+      const ally = P.team === teamOf(g, g.slot);
+      b.text(`${ally ? 'Ally' : 'Enemy'}: ${g.names[i]}${P.alive ? '' : ' (out)'}`, 120 + (i - (i > g.slot ? 1 : 0)) * 200, 10, { size: 13, color: P.alive ? SLOT_COLORS[i] : '#666666', maxWidth: 190 });
+    });
+  }
   if (g.kind === 'online' && showDebug) b.text(`turns ${g.sess.known} tick ${g.sess.tick} stalls ${g.sess.stats.stalls} rtt ${client.rtt | 0}ms`, 80, 10, { size: 12, color: '#9fb08f' });
   // Bottom bar.
   b.rect(0, y0, width, BAR, '#141912f2');
@@ -561,7 +612,7 @@ function drawHUD(g, width, height) {
   if (inMini && (input.isDown('Mouse0') && !g.drag)) {
     g.view.centerOn(((p.x - mx) / mm) * s.W * T, ((p.y - my) / mm) * s.H * T);
   }
-  if (inMini && input.pressed('Mouse2') && g.slot >= 0) {
+  if (inMini && input.pressed('Mouse2') && g.slot >= 0 && !g.out) {
     const wx = Math.round(((p.x - mx) / mm) * s.W * T), wy = Math.round(((p.y - my) / mm) * s.H * T);
     const units = myUnits(g);
     if (units.length) send(g, encode.move(units.map((u) => u.id), wx, wy, input.isDown('ShiftLeft')));
@@ -628,7 +679,7 @@ function miniBuilding(b, type, cx, cy, tc) {
 function drawSelection(g, b, x, y, w, h) {
   const sel = selected(g);
   if (!sel.length) {
-    b.text(g.slot >= 0 ? 'Drag to select units · right-click to command · B to build with workers' : 'Click a unit or building to inspect it', x + 4, y + 8, { size: 13, color: '#7e8c72', maxWidth: w });
+    b.text(g.slot >= 0 && !g.out ? 'Drag to select units · right-click to command · B to build with workers' : 'Click a unit or building to inspect it', x + 4, y + 8, { size: 13, color: '#7e8c72', maxWidth: w });
     return;
   }
   if (sel.length === 1) {
@@ -691,8 +742,10 @@ function gameFrame(g, width, height, dt, interactive) {
   g.sess.update();
   if (g.fogDirty && !g.sess.catchingUp) {
     g.fogDirty = false;
-    const viewer = g.slot >= 0 ? [g.slot] : g.vision >= 0 ? [g.vision] : [];
-    g.fog.update(s, viewer, g.slot < 0 && g.vision < 0);
+    // Players share vision with their team; observers (and eliminated players) pick a player or see all.
+    const watching = g.slot < 0 || g.out;
+    const viewer = !watching ? allies(g) : g.vision >= 0 ? s.players.map((P, i) => (P.team === teamOf(g, g.vision) ? i : -1)).filter((i) => i >= 0) : [];
+    g.fog.update(s, viewer, watching && g.vision < 0);
   }
   // Facing from movement.
   for (const e of s.ents) {
@@ -746,11 +799,12 @@ function gameFrame(g, width, height, dt, interactive) {
   // Match over (from our own sim): report it, celebrate.
   if (s.over && !g.seenOver) {
     g.seenOver = true;
-    if (g.kind === 'online' && !g.reported) { g.reported = true; client.send('result', { winner: s.winner >= 0 ? s.winner : -1 }); }
-    if (g.slot >= 0) (s.winner === g.slot ? sfx.win : sfx.lose)();
+    if (g.kind === 'online' && !g.reported) { g.reported = true; client.send('result', { winner: s.winner >= 0 ? s.winner : -1, places: placings(s) }); }
+    if (g.slot >= 0 && !g.out) (s.winner === teamOf(g, g.slot) ? sfx.win : sfx.lose)();
     setTimeout(() => { if (G === g && !g.dismissed) g.ended = true; }, 1500);
   }
   if (G === g && g.result && !g.ended && !g.dismissed) g.ended = true; // server ended it (surrender / leave / timeout)
+  if (g.out && !g.outShown && !s.over) { g.outShown = true; sfx.lose(); }
 }
 
 function gameOverlay(g) {
@@ -758,10 +812,15 @@ function gameOverlay(g) {
   if (g.ended) {
     const res = g.result;
     const winner = res ? res.winner : s.winner;
-    const title = g.slot < 0 ? (winner >= 0 ? `${g.names[winner]} wins` : 'Draw') : winner === g.slot ? 'Victory' : winner < 0 ? 'Draw' : 'Defeat';
+    const title = g.slot < 0 ? (winner >= 0 ? `${winnerName(g, winner)} win${s.players.filter((P) => P.team === winner).length > 1 ? '' : 's'}` : 'Draw') : winner === teamOf(g, g.slot) ? 'Victory' : winner < 0 ? 'Draw' : 'Defeat';
+    const places = placings(s);
     ui.panel('over', { w: 460, title, overlay: true }, () => {
       if (res && res.reason && res.reason !== 'destroyed') ui.label({ surrender: 'By surrender.', left: 'The other player left.', timeout: 'Time limit reached.', disputed: 'The players disagreed on the result (desync) — unrated.' }[res.reason] || '', { dim: true });
-      s.players.forEach((P, i) => ui.selectable(`${g.names[i]} · ${RACES[P.race].name}`, i === g.slot, { id: 'pl' + i, right: `mined ${P.mined} · kills ${P.killed} · lost ${P.lost}` }));
+      s.players.map((P, i) => i).sort((a, b) => places[a] - places[b] || a - b).forEach((i) => {
+        const P = s.players[i];
+        const tag = s.players.length > 2 ? `#${places[i]} ` : '';
+        ui.selectable(`${tag}${g.names[i]} · ${RACES[P.race].name}`, i === g.slot, { id: 'pl' + i, right: `mined ${P.mined} · kills ${P.killed} · lost ${P.lost}` });
+      });
       if (res && res.players) res.players.forEach((rp, i) => { if (res.rated) ui.label(`${rp.name}: ${Math.round(rp.rating)} (${rp.delta >= 0 ? '+' : ''}${Math.round(rp.delta)})`, { size: 14, color: i === g.slot ? theme.colors.accent : theme.colors.dim }); });
       if (g.kind === 'online' && !res) ui.label('Waiting for the server to confirm…', { dim: true, size: 14 });
       ui.label(`Game time ${fmtTime(s.tick)}`, { dim: true, size: 14 });
@@ -776,6 +835,16 @@ function gameOverlay(g) {
     });
     return;
   }
+  if (g.out && g.outShown === true && !s.over && !g.outAck) {
+    ui.panel('out', { w: 380, title: 'Defeated' }, () => {
+      ui.label('You have been eliminated. The match goes on without you.', { dim: true, size: 14 });
+      ui.row(2, () => {
+        if (ui.button('Keep watching', { primary: true })) g.outAck = true;
+        if (ui.button(g.kind === 'cpu' ? 'Quit to menu' : 'Leave match')) leaveMatch(g);
+      });
+    });
+    return;
+  }
   if (g.menu) {
     ui.panel('pause', { w: 320, title: 'Menu', overlay: true }, () => {
       if (ui.button('Resume', { primary: true })) g.menu = false;
@@ -785,20 +854,21 @@ function gameOverlay(g) {
           for (const sp of [1, 1.5, 2]) if (ui.button(sp === g.sess.speed ? `[${sp}x]` : `${sp}x`)) g.sess.speed = sp;
         });
       }
-      if (g.slot >= 0 && !s.over && ui.button('Surrender')) {
+      if (g.slot >= 0 && !g.out && !s.over && ui.button('Surrender')) {
         g.menu = false;
-        if (g.kind === 'cpu') g.sess.send(encode.surrender());
-        else g.sess.send(encode.surrender());
+        g.sess.send(encode.surrender());
       }
-      if (ui.button(g.kind === 'cpu' ? 'Quit to menu' : 'Leave match')) {
-        const kind = g.kind;
-        endGame();
-        if (kind === 'cpu') screen = client.connected ? 'menu' : 'connecting';
-        else act(async () => { await client.leaveRoom(); screen = 'menu'; });
-      }
+      if (ui.button(g.kind === 'cpu' ? 'Quit to menu' : 'Leave match')) leaveMatch(g);
       ui.label('Space: home · F1: idle worker · Ctrl+1-9: groups', { dim: true, size: 12 });
     });
   }
+}
+
+function leaveMatch(g) {
+  const kind = g.kind;
+  endGame();
+  if (kind === 'cpu') screen = client.connected ? 'menu' : 'connecting';
+  else act(async () => { await client.leaveRoom(); screen = 'menu'; });
 }
 
 // --- menus ----------------------------------------------------------------------------------------
@@ -816,8 +886,14 @@ function menuScreen(width, height) {
     const acc = id.account;
     ui.label(acc ? `Commander ${acc.name}` : '', { dim: true, align: 'center' });
     if (ui.button('Play vs CPU', { primary: true })) screen = 'skirmish';
-    if (ui.button('Quick Match (online 1v1)')) act(async () => { await client.quickMatch('match'); screen = 'lobby'; });
-    if (ui.button('Create Private Match')) act(async () => { await client.createRoom('match', true); screen = 'lobby'; });
+    ui.label('Online', { dim: true, size: 13 });
+    ui.row(3, () => {
+      for (const kind of ['match', 'team', 'ffa']) if (ui.button(KIND_LABEL[kind], { primary: onlineMode === kind })) onlineMode = kind;
+    });
+    ui.row(2, () => {
+      if (ui.button('Quick Match')) act(async () => { await client.quickMatch(onlineMode); screen = 'lobby'; });
+      if (ui.button('Private Match')) act(async () => { await client.createRoom(onlineMode, true); screen = 'lobby'; });
+    });
     ui.row(2, () => {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
@@ -833,11 +909,17 @@ function menuScreen(width, height) {
 
 function skirmishScreen() {
   ui.panel('skirmish', { w: 460, title: 'Play vs CPU' }, () => {
+    ui.label('Mode', { weight: 800 });
+    ui.row(4, () => Object.entries(MODES).forEach(([k, m]) => { if (ui.button(m.label, { primary: skirmish.mode === k })) skirmish.mode = k; }));
+    ui.label({ '1v1': 'You against one CPU.', '2v2': 'You and a CPU ally against two CPUs, on a four-player map.', ffa3: 'Everyone for themselves: you and two CPUs on a four-player map.', ffa4: 'Everyone for themselves: you and three CPUs.' }[skirmish.mode], { dim: true, size: 14 });
     ui.label('Your race', { weight: 800 });
     ui.row(2, () => RACES.forEach((r, i) => { if (ui.button(r.name, { primary: skirmish.race === i })) skirmish.race = i; }));
     ui.label(RACES[skirmish.race].blurb, { dim: true, size: 14 });
-    ui.label('CPU race', { weight: 800 });
-    ui.row(2, () => RACES.forEach((r, i) => { if (ui.button(r.name, { primary: skirmish.cpuRace === i })) skirmish.cpuRace = i; }));
+    ui.label('CPU races', { weight: 800 });
+    ui.row(3, () => {
+      if (ui.button('Random', { primary: skirmish.cpuRace < 0 })) skirmish.cpuRace = -1;
+      RACES.forEach((r, i) => { if (ui.button(r.name, { primary: skirmish.cpuRace === i })) skirmish.cpuRace = i; });
+    });
     ui.label('Difficulty', { weight: 800 });
     ui.row(3, () => ['easy', 'normal', 'hard'].forEach((l) => { if (ui.button(l[0].toUpperCase() + l.slice(1), { primary: skirmish.level === l })) skirmish.level = l; }));
     ui.row(2, () => {
@@ -852,27 +934,44 @@ function lobbyScreen() {
   if (!room) { screen = 'menu'; return; }
   const meta = room.meta || {};
   const me = room.players.find((p) => client.player && p.id === client.player.id);
-  ui.panel('lobby', { w: 460, title: room.private ? `Match ${room.code}` : 'Quick Match' }, () => {
+  const kind = KIND_LABEL[room.kind] || meta.mode || '';
+  ui.panel('lobby', { w: 480, title: `${room.private ? `Private ${kind} · ${room.code}` : `Quick Match · ${kind}`}` }, () => {
     if (room.private) ui.label(`Share the code ${room.code} with your opponent.`, { dim: true, size: 14 });
     if (!me) ui.label('You are observing.', { color: theme.colors.accent });
     if (meta.result) {
       const r = meta.result;
-      ui.label(`Last match: ${r.winner >= 0 ? r.players[r.winner].name + ' won' : 'draw'} (${r.reason})`, { dim: true, size: 14 });
+      const won = (r.players || []).filter((p) => p.team === r.winner).map((p) => p.name).join(' & ');
+      ui.label(`Last match: ${r.winner >= 0 ? won + ' won' : 'draw'} (${r.reason})`, { dim: true, size: 14 });
     }
     ui.label(`Players (${room.players.length}/${room.max})`, { weight: 800 });
-    for (const p of room.players) {
+    const teams = meta.teams;
+    const row = (p) => {
       const race = RACES[(meta.picks || {})[p.id] || 0].name;
       const tags = [race, p.id === meta.host ? 'host' : '', p.ready ? 'ready' : ''].filter(Boolean).join(' · ');
       ui.selectable(p.name, !!me && p.id === me.id, { id: 'p' + p.id, right: tags });
-    }
+    };
+    if (teams) {
+      for (const t of [0, 1]) {
+        const members = room.players.filter((p) => (teams[p.id] ?? 0) === t);
+        ui.label(`Team ${t + 1} (${members.length}/2)`, { size: 14, color: t === 0 ? '#9fd3ff' : '#ffb0a8' });
+        members.forEach(row);
+      }
+    } else room.players.forEach(row);
     if (me && room.phase === 'lobby') {
       ui.label('Your race', { weight: 800 });
       const pick = (meta.picks || {})[me.id] || 0;
       ui.row(2, () => RACES.forEach((r, i) => { if (ui.button(r.name, { primary: pick === i })) client.send('race', { race: i }); }));
+      if (teams) {
+        const mine = teams[me.id] ?? 0;
+        if (ui.button(`Switch to team ${2 - mine}`)) client.send('team', { team: 1 - mine });
+      }
     }
     if (room.phase === 'playing') ui.label('Match in progress.', { color: theme.colors.accent, align: 'center' });
     else if (meta.countdown > 0) ui.label(`Starting in ${Math.ceil(meta.countdown)}…`, { color: theme.colors.focus, align: 'center', size: 20, weight: 800 });
-    else ui.label(room.players.length < 2 ? 'Waiting for an opponent…' : 'Ready up to start.', { dim: true, size: 14, align: 'center' });
+    else {
+      const need = room.kind === 'team' ? 4 : room.kind === 'ffa' ? 3 : 2;
+      ui.label(room.players.length < need ? `Waiting for players (${need} needed)…` : room.kind === 'ffa' && room.players.length < 4 ? 'Ready up to start, or wait for a fourth player.' : 'Ready up to start.', { dim: true, size: 14, align: 'center' });
+    }
     ui.row(me && me.id === meta.host && room.private ? 3 : 2, () => {
       if (me && room.phase === 'lobby' && ui.button(me.ready ? 'Not ready' : 'Ready', { primary: !me.ready })) client.send('ready', { ready: !me.ready });
       if (me && me.id === meta.host && room.private && room.phase === 'lobby' && ui.button('Start')) client.send('start');
@@ -881,7 +980,12 @@ function lobbyScreen() {
   });
 }
 
-async function refreshRooms() { try { rooms = await client.listRooms('match'); } catch (e) { statusMsg = e.message; } }
+async function refreshRooms() {
+  try {
+    const lists = await Promise.all(['match', 'team', 'ffa'].map((k) => client.listRooms(k).then((l) => (l || []).map((r) => ({ ...r, kind: r.kind || k })))));
+    rooms = lists.flat();
+  } catch (e) { statusMsg = e.message; }
+}
 async function loadLeaderboard() {
   try { const [top, me] = await Promise.all([client.rpc('leaderboard'), client.rpc('profile')]); leaderboard = { top: top || [], me }; } catch (e) { statusMsg = e.message; }
 }
@@ -891,7 +995,7 @@ function roomsScreen() {
     if (!rooms.length) ui.label('No public matches right now.', { dim: true });
     for (const r of rooms) {
       const open = r.open && r.phase === 'lobby';
-      if (ui.selectable(`${r.players}/${r.max} players · ${r.phase}`, false, { id: r.id, right: open ? 'Join' : 'Watch' })) {
+      if (ui.selectable(`${KIND_LABEL[r.kind] || r.kind} · ${r.players}/${r.max} players · ${r.phase}`, false, { id: r.id, right: open ? 'Join' : 'Watch' })) {
         act(async () => { if (open) await client.joinRoom(r.code || r.id); else await client.spectate(r.id); screen = 'lobby'; });
       }
     }

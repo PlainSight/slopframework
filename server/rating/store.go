@@ -37,6 +37,9 @@ type Entry struct {
 	ID    string
 	Name  string
 	Place int
+	// Team, when non-zero, marks teammates: entries with the same Team are
+	// not rated against each other (they share the team's placing).
+	Team int
 }
 
 // Change is the outcome of Record for one participant.
@@ -69,7 +72,7 @@ func Record(db *store.DB, entries []Entry) ([]Change, error) {
 			var games []Outcome
 			win, loss, draw := 0, 0, 0
 			for j, o := range entries {
-				if i == j || (o.ID == e.ID && e.ID != "") {
+				if i == j || (o.ID == e.ID && e.ID != "") || (e.Team != 0 && o.Team == e.Team) {
 					continue
 				}
 				s := 0.5

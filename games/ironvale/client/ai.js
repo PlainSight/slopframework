@@ -216,7 +216,7 @@ export class CPU {
     // Defend: enemy units near any of our buildings.
     let threat = null;
     for (const e of s.ents) {
-      if (!e.alive || e.kind !== K_UNIT || e.owner === this.slot || e.owner < 0) continue;
+      if (!e.alive || e.kind !== K_UNIT || e.owner < 0 || e.team === s.players[this.slot].team) continue;
       if (blds.some((b) => Math.abs(b.x - e.x) < 12 * T && Math.abs(b.y - e.y) < 12 * T)) { threat = e; break; }
     }
     const supply = army.reduce((n, u) => n + UNITS[u.type].supply, 0);
@@ -253,7 +253,7 @@ export class CPU {
     let best = null, bd = Infinity;
     const me = s.ents.find((e) => e.alive && e.kind === K_BLD && e.owner === this.slot);
     for (const e of s.ents) {
-      if (!e.alive || e.kind !== K_BLD || e.owner === this.slot || e.owner < 0) continue;
+      if (!e.alive || e.kind !== K_BLD || e.owner < 0 || e.team === s.players[this.slot].team) continue;
       const d = me ? Math.hypot(e.x - me.x, e.y - me.y) : 0;
       if (d < bd) { bd = d; best = [e.x, e.y]; }
     }

@@ -7,7 +7,7 @@ import {
   ORE_PER_NODE, ORE_PER_TRIP, ORE_MINE_TICKS, FLUX_PER_VENT, FLUX_PER_TRIP, FLUX_MINE_TICKS,
   START_ORE, START_WORKERS, REGEN_TICKS, TICKS_PER_TURN,
 } from './defs.js';
-import { generateMap } from './map.js';
+import { generateMap, basesFor, rng } from './map.js';
 import { decodeCmd, C } from './cmd.js';
 
 export const K_UNIT = 0, K_BLD = 1, K_ORE = 2, K_VENT = 3;
@@ -35,8 +35,13 @@ const imax = (a, b) => (a > b ? a : b);
 export function init(params, slots) {
   const seed = (params && params.seed) >>> 0;
   const races = (params && params.races) || [0, 0];
-  const n = Math.max(2, slots ? slots.length : 2);
-  const map = generateMap(seed);
+  const n = Math.max(2, Math.min(4, slots ? slots.length : (params && params.races ? params.races.length : 2)));
+  // Teams: params.teams[p] (2v2: [0, 1, 0, 1]); by default every player is on their own (FFA).
+  const teams = [];
+  for (let p = 0; p < n; p++) teams.push(params && params.teams && params.teams[p] >= 0 ? params.teams[p] | 0 : p);
+  const bases = basesFor(n);
+  const map = generateMap(seed, bases);
+  const startOf = assignStarts(seed, n, bases, teams);
   const W = map.W, H = map.H;
   const s = {
     tick: 0, W, H, seed,
@@ -66,19 +71,39 @@ export function init(params, slots) {
   }
   for (let p = 0; p < n; p++) {
     const race = races[p] === 1 ? 1 : 0;
-    s.players.push({ race, ore: START_ORE, flux: 0, used: 0, cap: 0, alive: true, mined: 0, lost: 0, killed: 0 });
-    const [hx, hy] = map.starts[p % map.starts.length];
+    s.players.push({ race, team: teams[p], ore: START_ORE, flux: 0, used: 0, cap: 0, alive: true, mined: 0, lost: 0, killed: 0, outAt: -1 });
+    const [hx, hy] = map.starts[startOf[p]];
     const hq = placeBuilding(s, p, mainOf(race), hx, hy, true);
     for (let k = 0; k < START_WORKERS; k++) spawnUnit(s, workerOf(race), p, hq);
   }
   return s;
 }
 
+/**
+ * Which start each player gets. Two bases: slot order. Four bases: shuffled by
+ * the seed, keeping teammates on the same side (top or bottom) in 2v2.
+ */
+function assignStarts(seed, n, bases, teams) {
+  if (bases === 2) return [0, 1];
+  const R = rng((seed ^ 0x5eed5) >>> 0);
+  const ids = [...new Set(teams)];
+  if (n === 4 && ids.length === 2 && teams.filter((t) => t === ids[0]).length === 2) {
+    // Sides [0, 1] (top) and [2, 3] (bottom).
+    const flip = R() & 1, swap = R() & 1;
+    const sides = flip ? [[2, 3], [0, 1]] : [[0, 1], [2, 3]];
+    const used = [0, 0];
+    return teams.map((t) => { const k = t === ids[0] ? 0 : 1; const st = sides[k][(used[k]++ + swap) & 1]; return st; });
+  }
+  const order = [0, 1, 2, 3];
+  for (let i = 3; i > 0; i--) { const j = R() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+  return order.slice(0, n);
+}
+
 /** @returns {Ent} */
 function newEnt(s, kind, type, owner, x, y) {
   /** @type {Ent} */
   const e = {
-    id: s.ents.length, kind, type, owner, x, y, px: x, py: y, hp: 1, alive: true,
+    id: s.ents.length, kind, type, owner, team: owner >= 0 ? s.players[owner].team : -1, x, y, px: x, py: y, hp: 1, alive: true,
     order: { t: O_IDLE }, queue: [], tgt: -1, cd: 0, carry: 0, carryFlux: false, inside: false, shot: -1, stuck: 0, regen: 0,
     tx: 0, ty: 0, w: 0, h: 0, done: true, prog: 0, hpAcc: 0, prod: [], pprog: 0, rally: null, amount: 0, busy: -1, vent: -1, builder: -1,
   };
@@ -364,7 +389,7 @@ function near(s, x, y, r, fn) {
 
 function canHit(u, t) {
   const d = UNITS[u.type];
-  if (!t.alive || t.inside || t.owner < 0 || t.owner === u.owner) return false;
+  if (!t.alive || t.inside || t.owner < 0 || t.team === u.team) return false;
   return isAir(t) ? d.hitsAir : d.hitsGround;
 }
 
@@ -397,7 +422,7 @@ function attack(s, u, t) {
   if (d.splash > 0) {
     const r2 = d.splash * d.splash;
     near(s, t.x, t.y, d.splash, (e) => {
-      if (e === t || !e.alive || e.owner === u.owner || e.kind !== K_UNIT || isAir(e) || e.inside) return;
+      if (e === t || !e.alive || e.team === u.team || e.kind !== K_UNIT || isAir(e) || e.inside) return;
       const dx = e.x - t.x, dy = e.y - t.y;
       if (dx * dx + dy * dy <= r2) damage(s, u, e, div(d.dmg, 2));
     });
@@ -472,7 +497,7 @@ function ownedUnits(s, p, ids) {
 
 function applyCmd(s, slot, data) {
   if (slot < 0 || slot >= s.players.length || !s.players[slot].alive) return;
-  if (data.length === 0) { s.players[slot].alive = false; s.players[slot].surrendered = true; return; }
+  if (data.length === 0) { s.players[slot].surrendered = true; eliminate(s, slot); return; }
   const c = decodeCmd(data);
   if (!c) return;
   const P = s.players[slot];
@@ -858,17 +883,44 @@ function separate(s) {
   }
 }
 
+/** A player is out (no buildings left, or surrendered): whatever they still have is destroyed. */
+function eliminate(s, p) {
+  const P = s.players[p];
+  if (!P.alive) return;
+  P.alive = false;
+  P.outAt = s.tick;
+  for (const e of s.ents) if (e.alive && e.owner === p) { if (e.inside) e.inside = false; kill(s, e, null); }
+  s.events.push({ k: 'out', p });
+}
+
+/** The match ends when at most one team has a player left; s.winner is that team (-2: draw). */
 function checkVictory(s) {
   const alive = s.players.map(() => false);
   for (const e of s.ents) if (e.alive && e.kind === K_BLD && e.owner >= 0) alive[e.owner] = true;
-  for (let p = 0; p < s.players.length; p++) if (!alive[p]) s.players[p].alive = false;
-  const left = s.players.map((P, i) => (P.alive ? i : -1)).filter((i) => i >= 0);
+  for (let p = 0; p < s.players.length; p++) if (!alive[p]) eliminate(s, p);
+  const left = [...new Set(s.players.filter((P) => P.alive).map((P) => P.team))];
   if (left.length <= 1) {
     s.over = true;
-    s.winner = left.length === 1 ? left[0] : -2; // -2 draw
+    s.winner = left.length === 1 ? left[0] : -2;
     s.events.push({ k: 'over', winner: s.winner });
   }
 }
+
+/**
+ * Final placings (1 = best) for every player: the winning team first, then
+ * the others by how long they lasted.
+ */
+export function placings(s) {
+  const out = s.players.map((P) => (P.alive ? s.tick + 1 : P.outAt));
+  // A team lasts as long as its last player.
+  const teamEnd = new Map();
+  s.players.forEach((P, i) => teamEnd.set(P.team, Math.max(teamEnd.get(P.team) ?? -1, out[i])));
+  const ends = [...new Set(teamEnd.values())].sort((a, b) => b - a);
+  return s.players.map((P) => 1 + ends.indexOf(teamEnd.get(P.team)));
+}
+
+/** Are players a and b on the same team? */
+export const allied = (s, a, b) => a >= 0 && b >= 0 && s.players[a].team === s.players[b].team;
 
 /** FNV-1a over the state that matters. */
 export function hash(s) {
