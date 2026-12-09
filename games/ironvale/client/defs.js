@@ -26,7 +26,7 @@ export const UNITS = [
   // Forge
   { name: 'Rigger', race: 0, role: WORKER, key: 'R', hp: 40, armor: 0, speed: 36, radius: 80, sight: 7, range: 24, dmg: 4, cd: 30, air: false, hitsAir: false, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 240, from: 0,
     desc: 'Gathers ore and flux. Builds Forge structures and stays until they are done.' },
-  { name: 'Trooper', race: 0, role: BASIC, key: 'T', hp: 60, armor: 1, speed: 29, radius: 80, sight: 8, range: 1024, dmg: 7, cd: 26, air: false, hitsAir: true, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 270, from: 3,
+  { name: 'Trooper', race: 0, role: BASIC, key: 'T', hp: 60, armor: 1, speed: 29, radius: 80, sight: 8, range: 1024, dmg: 7, cd: 26, air: false, hitsAir: true, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 300, from: 3,
     desc: 'Rifle infantry. Shoots ground and air.' },
   { name: 'Outrider', race: 0, role: RAIDER, key: 'O', hp: 80, armor: 0, speed: 51, radius: 100, sight: 9, range: 40, dmg: 9, cd: 20, air: false, hitsAir: false, hitsGround: true, splash: 0, ore: 75, flux: 25, supply: 2, time: 360, from: 3,
     desc: 'Fast bike with a shock lance. Great for raiding workers.' },
@@ -54,8 +54,7 @@ export const B_MAIN = 0, B_SUPPLY = 1, B_EXTRACT = 2, B_PROD = 3, B_TECH = 4;
 export const BLDS = [
   // Forge
   { name: 'Command Hall', race: 0, role: B_MAIN, key: 'C', w: 4, h: 4, hp: 1500, armor: 1, ore: 400, flux: 0, time: 1200, supply: 10, drop: true, trains: [0], req: -1, sight: 10,
-    gun: { range: 1536, dmg: 8, cd: 30 },
-    desc: 'Main base. Trains Riggers; ore and flux are delivered here. A mounted gun covers the base against ground units.' },
+    desc: 'Main base. Trains Riggers; ore and flux are delivered here.' },
   { name: 'Supply Depot', race: 0, role: B_SUPPLY, key: 'S', w: 2, h: 2, hp: 400, armor: 1, ore: 100, flux: 0, time: 400, supply: 8, drop: false, trains: [], req: -1, sight: 6,
     desc: '+8 supply.' },
   { name: 'Refinery', race: 0, role: B_EXTRACT, key: 'R', w: 3, h: 3, hp: 500, armor: 1, ore: 75, flux: 0, time: 400, supply: 0, drop: false, trains: [], req: -1, sight: 6,

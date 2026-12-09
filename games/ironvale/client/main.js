@@ -207,8 +207,8 @@ function onTick(g) {
       case 'shot': {
         g.fx.shot(s, ev);
         const a = s.ents[ev.a];
-        if (a && a.kind === K_UNIT) g.angles.set(a.id, Math.atan2(ev.y - a.y, ev.x - a.x));
-        if (onScreen(g, ev.x, ev.y) && g.kind !== 'attract') sfx.shot(a && a.kind === K_BLD ? 'gun' : a && UNITS[a.type].range > 200 ? (UNITS[a.type].splash && a.type === 3 ? 'shell' : 'gun') : 'melee');
+        if (a) g.angles.set(a.id, Math.atan2(ev.y - a.y, ev.x - a.x));
+        if (onScreen(g, ev.x, ev.y) && g.kind !== 'attract') sfx.shot(a && UNITS[a.type].range > 200 ? (UNITS[a.type].splash && a.type === 3 ? 'shell' : 'gun') : 'melee');
         const t = s.ents[ev.t];
         if (t && mine(t.owner) && !onScreen(g, t.x, t.y) && app.time - g.lastAlert > 8) {
           g.lastAlert = app.time;

@@ -395,10 +395,6 @@ export class FX {
   shot(s, ev) {
     const a = s.ents[ev.a], t = s.ents[ev.t];
     if (!a) return;
-    if (a.kind === K_BLD) { // structure turret
-      this.list.push({ kind: 'tracer', ax: a.x, ay: a.y - 20 * T / TS, tx: ev.x, ty: ev.y, t: 0, life: 0.12, splash: 0, race: 0 });
-      return;
-    }
     const d = UNITS[a.type];
     const kind = d.role === SIEGE && d.race === 0 ? 'shell' : d.race === 1 && d.role === RAIDER ? 'spit' : d.range > 200 ? 'tracer' : d.role === FLYER && d.race === 1 ? 'bomb' : 'melee';
     this.list.push({ kind, ax: a.x, ay: a.y - (d.air ? 14 * T / TS : 0), tx: ev.x, ty: ev.y, t: 0, life: kind === 'shell' ? 0.7 : kind === 'spit' ? 0.35 : 0.12, splash: d.splash, race: d.race });
