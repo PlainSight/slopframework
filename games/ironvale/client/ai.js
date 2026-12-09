@@ -6,21 +6,45 @@ import { K_UNIT, K_BLD, K_ORE, K_VENT, O_IDLE, O_GATHER, O_BUILD, O_CONSTRUCT, O
 import { encode } from './cmd.js';
 
 const LEVELS = {
-  easy: { every: 30, workers: 12, wave: 8, waveGrow: 2, tech: false, expand: false, prod: 1 },
-  normal: { every: 16, workers: 18, wave: 12, waveGrow: 4, tech: true, expand: false, prod: 2 },
-  hard: { every: 8, workers: 24, wave: 14, waveGrow: 6, tech: true, expand: true, prod: 3 },
+  easy: { every: 30, workers: 12, wave: 8, waveGrow: 2, tech: false, expand: false, prod: 1, prodAt: 10 },
+  normal: { every: 16, workers: 18, wave: 12, waveGrow: 4, tech: true, expand: false, prod: 2, prodAt: 10 },
+  hard: { every: 8, workers: 24, wave: 14, waveGrow: 6, tech: true, expand: true, prod: 3, prodAt: 10 },
+};
+
+/**
+ * Strategies override the level's plan. `rush`: few workers, two early
+ * production buildings, basic units only, attack early and keep reinforcing.
+ */
+const STRATEGIES = {
+  standard: {},
+  rush: { workers: 10, prodAt: 7, prod: 2, wave: 5, waveGrow: 0, tech: false, expand: false, extractor: false, basicOnly: true, reinforce: true },
 };
 
 export class CPU {
-  /** @param {number} slot @param {'easy'|'normal'|'hard'} level */
-  constructor(slot, level = 'normal') {
+  /**
+   * @param {number} slot
+   * @param {'easy'|'normal'|'hard'} level
+   * @param {{strategy?: 'standard'|'rush', apm?: number}} [o] apm: action budget
+   *   per minute (each command is one action, whatever it orders); unlimited if unset.
+   */
+  constructor(slot, level = 'normal', { strategy = 'standard', apm = 0 } = {}) {
     this.slot = slot;
     this.level = level;
-    this.L = LEVELS[level] || LEVELS.normal;
+    this.strategy = strategy;
+    this.L = { extractor: true, ...(LEVELS[level] || LEVELS.normal), ...(STRATEGIES[strategy] || {}) };
     this.wave = this.L.wave;
     this.attacking = false;
     this.lastAttack = 0;
+    this.apm = apm;
+    this.tokens = 0;
+    this.lastThink = -1;
+    /** Commands actually issued, and ticks played (for measuring APM). */
+    this.actions = 0;
+    this.dropped = 0;
   }
+
+  /** Measured actions per minute so far. */
+  measuredAPM(s) { return s.tick > 0 ? (this.actions * 1200) / s.tick : 0; }
 
   /** Called every tick; returns commands to send (usually none). */
   think(s) {
@@ -28,7 +52,26 @@ export class CPU {
     const p = this.slot, P = s.players[p];
     if (!P.alive) return [];
     this.s = s;
+    const out = this.plan(s);
+    if (this.apm > 0) {
+      // Token bucket: apm/60 actions per second, bursts up to two seconds' worth.
+      const dt = this.lastThink < 0 ? this.L.every : s.tick - this.lastThink;
+      this.tokens = Math.min(Math.max(2, this.apm / 30), this.tokens + (this.apm * dt) / 1200);
+      const n = Math.min(out.length, Math.floor(this.tokens));
+      this.dropped += out.length - n;
+      out.length = n;
+      this.tokens -= n;
+    }
+    this.lastThink = s.tick;
+    this.actions += out.length;
+    return out;
+  }
+
+  /** Everything the CPU would like to do now, most important first. */
+  plan(s) {
+    const p = this.slot, P = s.players[p];
     const out = [];
+    const sec = { eco: [], workers: [], supply: [], build: [], prod: [], ctl: [] };
     const mine = s.ents.filter((e) => e.alive && e.owner === p);
     const units = mine.filter((e) => e.kind === K_UNIT);
     const blds = mine.filter((e) => e.kind === K_BLD);
@@ -38,68 +81,79 @@ export class CPU {
     const main = mains.find((b) => b.done) || mains[0];
     if (!main) return out;
     const race = P.race;
+    let push = (c) => push(c);
+    const section = (name) => { push = (c) => sec[name].push(c); };
+    const sink = { push: (c) => push(c) };
+    const cost = (role) => BLDS[typeOf(role)];
     const count = (role) => blds.filter((b) => BLDS[b.type].role === role).length;
     const pendingBuild = (role) => workers.some((w) => w.order.t === O_BUILD && BLDS[w.order.b].role === role) || blds.some((b) => !b.done && BLDS[b.type].role === role);
     const typeOf = (role) => BLDS.findIndex((b) => b.race === race && b.role === role);
     let ore = P.ore, flux = P.flux;
 
     // 1. Economy: idle workers mine; extractors get three each.
+    section('eco');
     const extractors = blds.filter((b) => b.done && BLDS[b.type].role === B_EXTRACT);
     for (const ex of extractors) {
       const on = workers.filter((w) => w.order.t === O_GATHER && w.order.res === ex.id).length;
       if (on < 3) {
         const w = workers.find((w) => w.order.t === O_GATHER && s.ents[w.order.res]?.kind === K_ORE && w.carry === 0);
-        if (w) out.push(encode.gather([w.id], ex.id));
+        if (w) push(encode.gather([w.id], ex.id));
       }
     }
     const idle = workers.filter((w) => w.order.t === O_IDLE);
     for (const w of idle) {
       const drop = nearestOf(mains.filter((b) => b.done), w) || main;
       const node = this.pickOre(s, drop);
-      if (node) out.push(encode.gather([w.id], node.id));
+      if (node) push(encode.gather([w.id], node.id));
     }
     // 2. Workers.
+    section('workers');
     const wantWorkers = Math.min(this.L.workers * mains.filter((b) => b.done).length, this.L.workers + 8);
     for (const m of mains) {
       if (m.done && m.prod.length === 0 && workers.length < wantWorkers && ore >= 50 && P.used < P.cap) {
-        out.push(encode.train(m.id, workerOf(race)));
+        push(encode.train(m.id, workerOf(race)));
         ore -= 50;
       }
     }
     // 3. Supply.
+    section('supply');
     const prodCount = count(B_PROD) + count(B_TECH);
-    if (P.cap < SUPPLY_CAP && P.cap - P.used <= 2 + prodCount * 2 && !pendingBuild(B_SUPPLY) && ore >= 100) {
-      if (this.build(s, out, workers, main, typeOf(B_SUPPLY))) ore -= 100;
+    if (P.cap < SUPPLY_CAP && P.cap - P.used <= 2 + prodCount * 2 && !pendingBuild(B_SUPPLY) && ore >= cost(B_SUPPLY).ore) {
+      if (this.build(s, sink, workers, main, typeOf(B_SUPPLY))) ore -= cost(B_SUPPLY).ore;
     }
     // 4. Build order.
+    section('build');
     const wantProd = this.L.prod + (P.mined > 4000 ? 1 : 0);
-    if (workers.length >= 10 && count(B_PROD) < 1 && ore >= 150 && !pendingBuild(B_PROD)) {
-      if (this.build(s, out, workers, main, typeOf(B_PROD))) ore -= 150;
-    } else if (workers.length >= 13 && count(B_EXTRACT) < (this.L.tech ? 1 + (mains.length > 1 ? 1 : 0) : 1) && ore >= 75 && !pendingBuild(B_EXTRACT)) {
-      if (this.buildExtractor(s, out, workers, main, typeOf(B_EXTRACT))) ore -= 75;
-    } else if (this.L.tech && count(B_PROD) >= 1 && blds.some((b) => b.done && BLDS[b.type].role === B_PROD) && count(B_TECH) < 1 && ore >= 150 && flux >= 100 && !pendingBuild(B_TECH)) {
-      if (this.build(s, out, workers, main, typeOf(B_TECH))) { ore -= 150; flux -= 100; }
-    } else if (count(B_PROD) < wantProd && ore >= 250 && !pendingBuild(B_PROD)) {
-      if (this.build(s, out, workers, main, typeOf(B_PROD))) ore -= 150;
+    const prodOre = cost(B_PROD).ore;
+    if (workers.length >= this.L.prodAt && count(B_PROD) < 1 && ore >= prodOre && !pendingBuild(B_PROD)) {
+      if (this.build(s, sink, workers, main, typeOf(B_PROD))) ore -= prodOre;
+    } else if (this.L.extractor && workers.length >= 13 && count(B_EXTRACT) < (this.L.tech ? 1 + (mains.length > 1 ? 1 : 0) : 1) && ore >= cost(B_EXTRACT).ore && !pendingBuild(B_EXTRACT)) {
+      if (this.buildExtractor(s, sink, workers, main, typeOf(B_EXTRACT))) ore -= cost(B_EXTRACT).ore;
+    } else if (this.L.tech && count(B_PROD) >= 1 && blds.some((b) => b.done && BLDS[b.type].role === B_PROD) && count(B_TECH) < 1 && ore >= cost(B_TECH).ore && flux >= cost(B_TECH).flux && !pendingBuild(B_TECH)) {
+      if (this.build(s, sink, workers, main, typeOf(B_TECH))) { ore -= cost(B_TECH).ore; flux -= cost(B_TECH).flux; }
+    } else if (count(B_PROD) < wantProd && ore >= (this.L.basicOnly ? prodOre : prodOre + 100) && !pendingBuild(B_PROD)) {
+      if (this.build(s, sink, workers, main, typeOf(B_PROD))) ore -= prodOre;
     } else if (this.L.expand && mains.length < 2 && s.tick > 20 * 240 && ore >= BLDS[typeOf(B_MAIN)].ore && !pendingBuild(B_MAIN)) {
       const site = this.expansionSite(s, main);
       if (site) {
         const w = this.freeWorker(workers, site[0] * T, site[1] * T);
-        if (w) { out.push(encode.build(w.id, typeOf(B_MAIN), site[0], site[1])); ore -= BLDS[typeOf(B_MAIN)].ore; }
+        if (w) { push(encode.build(w.id, typeOf(B_MAIN), site[0], site[1])); ore -= BLDS[typeOf(B_MAIN)].ore; }
       }
     }
     // 5. Army production.
+    section('prod');
     for (const b of blds) {
       if (!b.done || !BLDS[b.type].trains.length || BLDS[b.type].role === B_MAIN || b.prod.length >= 2) continue;
       const t = this.pickUnit(s, b, army);
       if (t >= 0 && ore >= UNITS[t].ore && flux >= UNITS[t].flux && P.used + UNITS[t].supply <= P.cap) {
-        out.push(encode.train(b.id, t));
+        push(encode.train(b.id, t));
         ore -= UNITS[t].ore; flux -= UNITS[t].flux;
       }
     }
     // 6. Army control.
-    this.control(s, out, army, blds, main);
-    return out;
+    this.control(s, sec.ctl, army, blds, main);
+    // Priority when actions are scarce: fight, produce, workers, supply, build, then mining.
+    return [...sec.ctl, ...sec.prod, ...sec.workers, ...sec.supply, ...sec.build, ...sec.eco];
   }
 
   pickUnit(s, b, army) {
@@ -107,6 +161,7 @@ export class CPU {
     const n = (role) => army.filter((u) => UNITS[u.type].role === role).length;
     const r = (s.tick / this.L.every + b.id) % 7;
     if (BLDS[b.type].role === B_TECH) return opts[r < 4 ? 0 : 1];
+    if (this.L.basicOnly) return opts[0];
     // Mostly basics, some raiders; keep a few anti-air capable units.
     if (n(BASIC) < 6 || r < 4) return opts[0];
     return opts[1];
@@ -232,10 +287,14 @@ export class CPU {
       this.wave += this.L.waveGrow;
     }
     if (this.attacking) {
-      if (supply < Math.max(4, this.wave * 0.3)) { this.attacking = false; return; }
+      if (!this.L.reinforce && supply < Math.max(4, this.wave * 0.3)) { this.attacking = false; return; }
       const target = this.enemyTarget(s);
       if (!target) return;
-      const ids = army.filter((u) => u.order.t === O_IDLE || (u.order.t === O_AMOVE && (s.tick / this.L.every) % 10 === 0)).map((u) => u.id);
+      // Retarget idle units every few thinks (units stopping to fight read as idle for a moment),
+      // and refresh the whole wave occasionally as the target moves.
+      const n = Math.floor(s.tick / this.L.every);
+      const ids = n % 10 === 0 ? army.filter((u) => u.order.t === O_IDLE || u.order.t === O_AMOVE).map((u) => u.id)
+        : n % 3 === 0 ? idle.map((u) => u.id) : [];
       if (ids.length) out.push(encode.amove(ids, target[0], target[1]));
       return;
     }
