@@ -449,6 +449,9 @@ function cardButtons(g) {
 // --- input ----------------------------------------------------------------------------------------
 
 const DIGITS = ['Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'];
+// Keep the browser's hands off our hotkeys: Ctrl/Cmd+digit (switch tab),
+// F1 (help), F3 (find), F10 (menu bar).
+input.capture('F1', 'F3', 'F10', ...DIGITS.flatMap((d) => [`Ctrl+${d}`, `Meta+${d}`, `Shift+${d}`, `Ctrl+Shift+${d}`]));
 
 function gameInput(g, dt, hud) {
   const v = g.view, p = input.pointer, s = g.sess.state;
@@ -889,6 +892,7 @@ function gameOverlay(g) {
   if (g.menu) {
     ui.panel('pause', { w: 320, title: 'Menu', overlay: true }, () => {
       if (ui.button('Resume', { primary: true })) g.menu = false;
+      if (ui.button(app.fullscreen ? 'Exit fullscreen' : 'Fullscreen')) app.setFullscreen();
       if (g.kind === 'cpu') {
         if (ui.button(g.sess.paused ? 'Unpause' : 'Pause')) g.sess.paused = !g.sess.paused;
         ui.row(3, () => {
@@ -944,7 +948,10 @@ function menuScreen(width, height) {
       if (ui.button('Leaderboard')) { screen = 'leaderboard'; loadLeaderboard(); }
       if (ui.button('Account')) screen = 'account';
     });
-    if (ui.button('How to Play')) screen = 'controls';
+    ui.row(2, () => {
+      if (ui.button('How to Play')) screen = 'controls';
+      if (ui.button(app.fullscreen ? 'Exit fullscreen' : 'Fullscreen')) app.setFullscreen();
+    });
   });
 }
 
@@ -1073,6 +1080,7 @@ function controlsScreen() {
       ['Groups', 'Ctrl+1-9 set · 1-9 select (twice: jump)'],
       ['Camera', 'Arrows / screen edges / middle-drag / wheel · Space: home'],
       ['Idle worker / Menu', 'F1 · F10 or Esc'],
+      ['Fullscreen', 'From the menu · hold Esc to leave'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
     ui.label('Forge: armoured; a Rigger stays to build each structure. Bloom: regenerates; a Grub turns into the structure.', { size: 13, dim: true });

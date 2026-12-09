@@ -26,19 +26,22 @@ export class Input {
     this.pointer = { x: 0, y: 0, down: false, pressed: false, released: false, wheel: 0, active: false, type: 'mouse' };
     this._padPrev = new Set();
     this.element = element;
+    /** @type {Set<string>} key combos whose browser default is suppressed (see capture) */
+    this._capture = new Set();
     /** When true, keyboard events are ignored by the game (a text field has focus). */
     this.textFocused = () => {
       const a = document.activeElement;
       return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA');
     };
 
+    // Capture phase, so the game sees keys before anything else on the page.
     window.addEventListener('keydown', (e) => {
       if (this.textFocused()) return;
-      if (PREVENT.has(e.code)) e.preventDefault();
+      if (PREVENT.has(e.code) || this._capture.has(Input.combo(e))) e.preventDefault();
       if (!this.down.has(e.code)) this._pressed.add(e.code);
       this.down.add(e.code);
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) this.typed += e.key;
-    });
+    }, { capture: true });
     window.addEventListener('keyup', (e) => { this.down.delete(e.code); this._released.add(e.code); });
     window.addEventListener('blur', () => { for (const c of this.down) this._released.add(c); this.down.clear(); });
 
@@ -79,6 +82,27 @@ export class Input {
     this.bind('ui_right', ['ArrowRight', 'Pad:Right', 'Pad:LStickRight']);
     this.bind('ui_accept', ['Enter', 'NumpadEnter', 'Pad:A']);
     this.bind('ui_back', ['Escape', 'Pad:B']);
+  }
+
+  /**
+   * Stop the browser acting on these key combos while the game has the page
+   * (e.g. Ctrl+1..9 switching tabs, F1 opening help, F3 opening find). A combo
+   * is a KeyboardEvent.code with modifiers in the order Ctrl, Alt, Shift,
+   * Meta: "F1", "Ctrl+Digit1", "Ctrl+Shift+KeyS", "Meta+Digit1".
+   *
+   * Browsers refuse a few shortcuts outright (Chrome/Firefox: new/close tab
+   * or window, Ctrl+Tab, Ctrl+PageUp/Down...). Those only reach the page in
+   * fullscreen with a keyboard lock: see App.setFullscreen.
+   * @param {...string} combos
+   */
+  capture(...combos) { for (const c of combos) this._capture.add(c); return this; }
+
+  /** Stop capturing combos. @param {...string} combos */
+  release(...combos) { for (const c of combos) this._capture.delete(c); return this; }
+
+  /** The capture() name of a key event. @param {KeyboardEvent} e */
+  static combo(e) {
+    return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
   }
 
   /** Bind an action name to input codes (replaces existing). @param {string} action @param {string[]} codes */

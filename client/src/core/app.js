@@ -93,6 +93,31 @@ export class App {
   /** Aspect ratio for 3D cameras. */
   get aspect() { return this.width / this.height; }
 
+  /** Is the page fullscreen? */
+  get fullscreen() { return !!document.fullscreenElement; }
+
+  /**
+   * Enter or leave fullscreen. Must be called from a user gesture (a click or
+   * key press). With `lockKeys` (default) it also asks for a keyboard lock
+   * (Chrome/Edge), which delivers even the shortcuts browsers normally keep
+   * for themselves (Ctrl+W/T/N, Ctrl+Tab, Escape) to the game; the player
+   * then holds Escape to leave fullscreen. Browsers without the Keyboard Lock
+   * API just go fullscreen.
+   * @param {boolean} [on] default: toggle
+   * @param {{lockKeys?: boolean}} [o]
+   */
+  async setFullscreen(on = !this.fullscreen, { lockKeys = true } = {}) {
+    const kb = /** @type {any} */ (navigator).keyboard;
+    if (!on) {
+      if (kb && kb.unlock) kb.unlock();
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    if (lockKeys && kb && kb.lock && document.fullscreenElement) await kb.lock().catch(() => {});
+    this.canvas.focus();
+  }
+
   /**
    * Start the frame loop.
    * @param {(f: FrameInfo) => void} frame
