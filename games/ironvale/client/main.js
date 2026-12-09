@@ -74,9 +74,23 @@ async function act(fn) {
   busy = false;
 }
 
-client.on('reconnecting', () => { statusMsg = 'Connection lost — reconnecting…'; });
-client.on('open', () => { statusMsg = ''; });
-client.on('room', (r) => { if (!r && screen === 'lobby') screen = 'menu'; if (!r && G && G.kind !== 'cpu') endGame(); });
+client.on('reconnecting', () => { if (!(G && G.disconnected)) statusMsg = 'Connection lost — reconnecting…'; });
+client.on('open', (welcome) => {
+  statusMsg = '';
+  // We were in a match when the connection dropped. If the server isn't
+  // holding our slot any more (the match ended, or we were away too long), it's over.
+  if (G && G.disconnected && !welcome.rejoin) { endGame(); screen = 'menu'; statusMsg = 'The match ended while you were disconnected.'; }
+});
+client.on('rejoinfailed', (e) => { if (G && G.disconnected) { endGame(); screen = 'menu'; } statusMsg = `Could not rejoin: ${e.message}`; });
+client.on('room', (r) => {
+  if (r) return;
+  if (screen === 'lobby') screen = 'menu';
+  if (!G || G.kind === 'cpu' || G.kind === 'attract') return;
+  // Connection dropped mid-match: keep the game on screen while we reconnect and rejoin
+  // (the server pauses the match for up to a minute). Observers just leave.
+  if (!client.connected && G.kind === 'online' && !G.sess.ended && !G.sess.state.over) { G.disconnected = true; return; }
+  endGame();
+});
 // A lockstep match starts (or we joined one as an observer): create the
 // session right away so no turns are missed.
 client.on('ls.start', (start) => startOnline(start));
@@ -178,7 +192,7 @@ function onTick(g) {
   const s = g.sess.state;
   for (const c of g.cpus) for (const d of c.think(s)) g.sess.send(d, c.slot);
   // Put our starting workers to work on the nearest ore.
-  if (!g.autoGather && g.slot >= 0 && g.kind !== 'attract') {
+  if (!g.autoGather && g.slot >= 0 && g.kind !== 'attract' && !(g.sess.replayTurns > 0)) {
     g.autoGather = true;
     const ws = s.ents.filter((e) => e.alive && e.kind === K_UNIT && e.owner === g.slot);
     let ore = null, bd = Infinity;
@@ -274,7 +288,8 @@ function pick(g, px, py) {
 }
 
 function send(g, data) {
-  if (g.slot < 0 || g.out) return;
+  // No orders while the match is paused (they would all land at once on resume).
+  if (g.slot < 0 || g.out || g.disconnected || g.sess.paused) return;
   g.sess.send(data);
 }
 
@@ -786,8 +801,9 @@ function gameFrame(g, width, height, dt, interactive) {
   }
   const hud = drawHUD(g, width, height);
   if (g.mode && p.y < height - BAR) b.text({ attack: 'Attack', move: 'Move', gather: 'Gather', rally: 'Rally', build: BLDS[g.buildType]?.name }[g.mode] || '', p.x + 14, p.y + 14, { size: 13, weight: 700, color: g.mode === 'attack' ? '#ff6b6b' : '#ffd23f' });
-  if (g.sess.catchingUp) {
-    const target = g.sess.targetTick ? g.sess.targetTick() : g.sess.tick;
+  if (pauseBanner(g, width, height)) { /* drawn */ }
+  if (g.sess.catchingUp && !g.disconnected) {
+    const target = g.sess.paused ? g.sess.known * TICKS_PER_TURN : g.sess.targetTick ? g.sess.targetTick() : g.sess.tick;
     const f = Math.min(1, g.sess.tick / Math.max(1, target));
     b.rect(width / 2 - 160, height / 2 - 30, 320, 60, '#0d110cee', 6);
     b.text(`Catching up… ${Math.floor(f * 100)}%`, width / 2, height / 2 - 18, { size: 16, weight: 700, align: 'center', color: '#f3e2c2' });
@@ -805,6 +821,31 @@ function gameFrame(g, width, height, dt, interactive) {
   }
   if (G === g && g.result && !g.ended && !g.dismissed) g.ended = true; // server ended it (surrender / leave / timeout)
   if (g.out && !g.outShown && !s.over) { g.outShown = true; sfx.lose(); }
+}
+
+/** Pause / reconnect banner for online matches. Returns true if one is shown. */
+function pauseBanner(g, width, height) {
+  const sess = g.sess, b = app.batch;
+  let lines = null;
+  if (g.disconnected) lines = ['Connection lost', 'Reconnecting… the match is paused for up to a minute.'];
+  else if (sess.paused && sess.paused.waiting && sess.paused.waiting.length) {
+    lines = ['Match paused'];
+    for (const w of sess.paused.waiting) {
+      const left = Math.max(0, Math.ceil((w.until - client.serverNow()) / 1000));
+      if (w.slot === g.slot) lines.push('Catching up…');
+      else if (w.state === 'dropped') lines.push(`Waiting for ${w.name} to reconnect · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
+      else lines.push(`${w.name} reconnected and is catching up…`);
+    }
+  } else if (sess.resumeAt && client.serverNow() < sess.resumeAt) {
+    lines = ['Resuming', `in ${Math.ceil((sess.resumeAt - client.serverNow()) / 1000)}…`];
+  }
+  if (!lines) return false;
+  const h = 34 + lines.length * 22;
+  const y = 90;
+  b.rect(width / 2 - 230, y, 460, h, '#0d110cee', 6);
+  b.rectOutline(width / 2 - 230, y, 460, h, '#e8a33d88', 1, 6);
+  lines.forEach((t, i) => b.text(t, width / 2, y + 12 + i * 24, { size: i === 0 ? 20 : 15, weight: i === 0 ? 800 : 500, align: 'center', color: i === 0 ? '#ffd23f' : '#e6eaf2' }));
+  return true;
 }
 
 function gameOverlay(g) {

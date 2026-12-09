@@ -153,3 +153,114 @@ func TestLockstepRelay(t *testing.T) {
 		}
 	}
 }
+
+type lsRejoinRoom struct{}
+
+func (h *lsRejoinRoom) Init(r *Room) { r.SetTickRate(20) }
+func (h *lsRejoinRoom) OnMessage(r *Room, p *Player, e string, d json.RawMessage) {
+	if e == "go" {
+		r.StartLockstep(LockstepConfig{TurnEvery: 2, Delay: 50 * time.Millisecond, RejoinWindow: time.Second,
+			ResumeDelay: 200 * time.Millisecond, SyncTimeout: 2 * time.Second})
+	}
+}
+
+// nextTurn returns the next LS_TURN a client receives within d, or false.
+func nextTurn(c *tclient, d time.Duration) (lsTurn, bool) {
+	deadline := time.After(d)
+	for {
+		select {
+		case m := <-c.bin:
+			if m[0] == wire.OpLSTurn {
+				return readTurn(m[1:]), true
+			}
+		case <-deadline:
+			return lsTurn{}, false
+		}
+	}
+}
+
+func TestLockstepRejoin(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	srv := New(Config{Name: "test", PublicKey: pub})
+	srv.DefineRoom("ls", 2, func() RoomHandler { return &lsRejoinRoom{} })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	a, b := dial(t, url, priv, "a"), dial(t, url, priv, "b")
+	res := a.rpc("room.create", map[string]any{"kind": "ls"})
+	room := res["r"].(map[string]any)
+	b.rpc("room.join", map[string]any{"id": room["code"]})
+	a.send(map[string]any{"t": "msg", "e": "go", "d": nil})
+	a.expect("evt", "ls.start")
+	b.expect("evt", "ls.start")
+	var last uint32
+	for i := 0; i < 5; i++ {
+		tr, ok := nextTurn(a, 2*time.Second)
+		if !ok {
+			t.Fatal("no turns")
+		}
+		last = tr.turn
+	}
+
+	// b's connection drops: play pauses and no more turns are finalised.
+	b.c.CloseNow()
+	p := a.expect("evt", "ls.pause")["d"].(map[string]any)["waiting"].([]any)[0].(map[string]any)
+	if p["slot"].(float64) != 1 || p["state"] != "dropped" {
+		t.Fatalf("pause %v", p)
+	}
+	for {
+		tr, ok := nextTurn(a, 300*time.Millisecond)
+		if !ok {
+			break
+		}
+		last = tr.turn // turns already in flight
+	}
+
+	// b reconnects: the welcome points at the room, rejoining gets slot 1 and the log.
+	b2 := dial(t, url, priv, "b")
+	if b2.welcome["rejoin"] != room["id"] {
+		t.Fatalf("welcome %v", b2.welcome)
+	}
+	b2.rpc("room.join", map[string]any{"id": room["id"]})
+	st := b2.expect("evt", "ls.start")["d"].(map[string]any)
+	if st["slot"].(float64) != 1 || uint32(st["logTurns"].(float64)) != last+1 || st["pause"] == nil {
+		t.Fatalf("rejoin start %v (last turn %d)", st, last)
+	}
+	if s := a.expect("evt", "ls.pause")["d"].(map[string]any)["waiting"].([]any)[0].(map[string]any)["state"]; s != "syncing" {
+		t.Fatalf("state %v", s)
+	}
+	// Caught up: play resumes where it stopped.
+	b2.send(map[string]any{"t": "msg", "e": "ls.ready", "d": nil})
+	a.expect("evt", "ls.resume")
+	tr, ok := nextTurn(a, 2*time.Second)
+	if !ok || tr.turn != last+1 {
+		t.Fatalf("resumed at turn %d (ok %v), want %d", tr.turn, ok, last+1)
+	}
+	b2.c.Write(b2.ctx, websocket.MessageBinary, append([]byte{wire.OpLSCmd}, "back"...))
+	for {
+		tr, ok := nextTurn(a, 2*time.Second)
+		if !ok {
+			t.Fatal("rejoined player's command never arrived")
+		}
+		if len(tr.cmds) == 1 && tr.cmds[0].Slot == 1 && string(tr.cmds[0].Data) == "back" {
+			break
+		}
+	}
+
+	// b drops again and doesn't come back: after the window the server surrenders for them.
+	b2.c.CloseNow()
+	a.expect("evt", "ls.pause")
+	a.expect("evt", "ls.resume")
+	for {
+		tr, ok := nextTurn(a, 3*time.Second)
+		if !ok {
+			t.Fatal("no surrender")
+		}
+		if len(tr.cmds) == 1 && tr.cmds[0].Slot == 1 && len(tr.cmds[0].Data) == 0 {
+			break
+		}
+	}
+	if srv.rejoinRoom("b") != "" {
+		t.Fatal("rejoin entry not cleared")
+	}
+}

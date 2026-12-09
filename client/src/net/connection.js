@@ -23,10 +23,12 @@ import { identity as sharedIdentity, siteURL } from './identity.js';
  */
 export class GameClient extends Emitter {
   /**
-   * @param {{game: string, url?: string, identity?: import('./identity.js').Identity, reconnect?: boolean}} opts
+   * @param {{game: string, url?: string, identity?: import('./identity.js').Identity, reconnect?: boolean, autoRejoin?: boolean}} opts
    */
-  constructor({ game, url, identity, reconnect = true }) {
+  constructor({ game, url, identity, reconnect = true, autoRejoin = true }) {
     super();
+    /** Rejoin a match that is holding our slot (server welcome "rejoin") on connect. */
+    this.autoRejoin = autoRejoin;
     this.game = game;
     const proto = globalThis.location && location.protocol === 'https:' ? 'wss:' : 'ws:';
     this.url = url || (globalThis.location ? `${proto}//${location.host}${siteURL(game + '/ws')}` : '');
@@ -87,6 +89,11 @@ export class GameClient extends Emitter {
           this._startPings();
           this.emit('open', m);
           resolve(m);
+          // A lockstep match is holding our slot (we dropped, or reloaded the page): take it back.
+          if (m.rejoin && this.autoRejoin) {
+            this.emit('rejoin', m.rejoin);
+            this.joinRoom(m.rejoin).catch((e) => this.emit('rejoinfailed', e));
+          }
           return;
         }
         if (m.t === 'err' && !welcomed) { reject(new Error(m.err)); return; }

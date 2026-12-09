@@ -171,3 +171,64 @@ test('LocalLockstep queues commands for the next turn and logs them', () => {
   assert.deepEqual(l.state.tot, [5, 7]);
   assert.equal(l.log.length, 1);
 });
+
+test('lockstep: a pause freezes everyone; a rejoining player fast-forwards and play resumes in step', () => {
+  now = 0;
+  const TURN_MS = 100;
+  const sent = [];
+  const mk = (slot) => {
+    const c = new FakeClient({ send: (b) => sent.push([slot, b]) }, 20);
+    c.send = (e) => sent.push([slot, e]);
+    return c;
+  };
+  const start = { startAt: 0, turnRate: 1000 / TURN_MS, slots: [{ slot: 0 }, { slot: 1 }], params: {}, hashEvery: 5 };
+  const ca = mk(0);
+  const a = new LockstepSession(ca, toySim, { ...start, slot: 0 }, { ticksPerTurn: 2 });
+  const log = new BinaryWriter(64);
+  let logLast = -1, next = 0;
+  const turn = (cmds, clients) => {
+    const w = new BinaryWriter(16);
+    w.u8(OP.LS_TURN).u32(next).u8(cmds.length);
+    for (const [i, c] of cmds) w.u8(i).varu(c.length).bytes(c);
+    const b = w.finish().slice();
+    if (cmds.length) { log.varu(next - logLast); logLast = next; log.bytes(b.subarray(5)); }
+    for (const c of clients) c.receive(b);
+    next++;
+  };
+  // 3 s of play with a command now and then.
+  for (now = 0; now < 3000; now += 10) {
+    if (now % TURN_MS === 0) turn(now % 700 === 0 ? [[now % 1400 ? 1 : 0, Uint8Array.of(now / 100)]] : [], [ca]);
+    a.update();
+  }
+  // Slot 1 drops: no more turns. A plays out what it has and then waits, without "catching up".
+  ca.emit('ls.pause', { waiting: [{ slot: 1, name: 'B', state: 'dropped', until: 60000 }] });
+  for (let i = 0; i < 200; i++) { now += 10; a.update(); }
+  assert.equal(a.tick, next * 2, 'played every received turn');
+  assert.equal(a.catchingUp, false);
+  const frozen = a.tick;
+  for (let i = 0; i < 200; i++) { now += 10; a.update(); }
+  assert.equal(a.tick, frozen, 'frozen while paused');
+  // B rejoins with the log and catches up, then says it is ready.
+  const cb = mk(1);
+  const b = new LockstepSession(cb, toySim, { ...start, slot: 1, log: btoa(String.fromCharCode(...log.finish())), logTurns: next, pause: { waiting: [{ slot: 1, name: 'B', state: 'syncing', until: 90000 }] } }, { ticksPerTurn: 2 });
+  for (let i = 0; i < 50 && b.tick < frozen; i++) b.update();
+  assert.equal(b.tick, frozen);
+  assert.equal(b.sim.hash(b.state), a.sim.hash(a.state));
+  assert.ok(sent.some(([s, e]) => s === 1 && e === 'ls.ready'), 'B reported ready');
+  assert.ok(!sent.some(([s, m]) => s === 1 && m instanceof Uint8Array && m[0] === OP.LS_HASH), 'no hashes for replayed turns');
+  // Resume: the server moves the clock so turn `next` lands 1 s from now.
+  const resumeAt = now + 1000;
+  for (const c of [ca, cb]) c.emit('ls.resume', { startAt: resumeAt - next * TURN_MS, resumeAt });
+  assert.equal(a.paused, null);
+  const stop = now + 3000;
+  for (; now < stop; now += 10) {
+    if (now >= resumeAt && (now - resumeAt) % TURN_MS === 0) turn(now % 500 === 0 ? [[1, Uint8Array.of(9)]] : [], [ca, cb]);
+    a.update(); b.update();
+  }
+  assert.ok(a.tick > frozen + 20, 'play resumed');
+  assert.ok(Math.abs(a.tick - b.tick) <= 2, `in step (${a.tick} vs ${b.tick})`);
+  while (a.tick < b.tick) a._stepTick();
+  while (b.tick < a.tick) b._stepTick();
+  assert.equal(a.sim.hash(a.state), b.sim.hash(b.state));
+  assert.equal(a.stats.stalls, 0, 'no stalls counted around the pause');
+});

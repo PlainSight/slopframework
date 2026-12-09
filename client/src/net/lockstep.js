@@ -15,9 +15,10 @@ import { Emitter } from '../core/events.js';
 /** @typedef {{slot: number, data: Uint8Array}} LockstepCmd  empty data = surrender (or the player left) */
 
 /**
+ * @typedef {{waiting: {slot: number, name: string, state: 'dropped'|'syncing', until: number}[]}} LockstepPause
  * @typedef {{startAt: number, turnRate: number, slot: number,
  *   slots: {slot: number, id: string, name: string}[], params: any, hashEvery?: number,
- *   log?: string, logTurns?: number}} LockstepStart
+ *   log?: string, logTurns?: number, pause?: LockstepPause}} LockstepStart
  */
 
 /**
@@ -32,10 +33,18 @@ import { Emitter } from '../core/events.js';
  * Observers who join mid-match receive the turn log and fast-forward through
  * it (time-budgeted per frame; `catchingUp` is true meanwhile).
  *
+ * Dropped players (server RejoinWindow): the server stops finalising turns, so
+ * every client simply runs out of turns and freezes at the same point;
+ * `paused` holds who is being waited for. A player who reconnects gets a new
+ * "ls.start" with the log (GameClient rejoins automatically), fast-forwards,
+ * then tells the server it is ready; "ls.resume" moves the turn clock so play
+ * continues where it stopped.
+ *
  * Usage: create on "ls.start", call `update()` every render frame, draw
  * `state` (interpolate with `alpha` between the previous and current tick).
  *
- * Events: "tick" (tick), "desync" ({turn}), "end" (result)
+ * Events: "tick" (tick), "desync" ({turn}), "end" (result), "pause" (LockstepPause),
+ * "resume" ({startAt, resumeAt})
  * @template S
  */
 export class LockstepSession extends Emitter {
@@ -74,22 +83,35 @@ export class LockstepSession extends Emitter {
     /** @type {any} */
     this.result = null;
     this.stats = { stalls: 0, desyncs: 0, cmdsSent: 0 };
+    /** @type {LockstepPause|null} who play is waiting for (a dropped or rejoining player) */
+    this.paused = start.pause || null;
+    /** Server time at which play continues after a pause (0 = not resuming). */
+    this.resumeAt = 0;
+    /** Turns replayed from the log (no hashes are sent for them). */
+    this.replayTurns = start.logTurns || 0;
+    // A player (not an observer) starting from a log is rejoining: say when caught up.
+    this._readyPending = !!start.log && start.slot >= 0;
     if (start.log) this._loadLog(start.log, start.logTurns || 0);
 
     this._offTurn = client.onOp(OP.LS_TURN, (d) => this._onTurn(d));
+    this._offPause = client.on('ls.pause', (/** @type {LockstepPause} */ p) => { this.paused = p; this.resumeAt = 0; this.emit('pause', p); });
+    this._offResume = client.on('ls.resume', (d) => { this.startAt = d.startAt; this.resumeAt = d.resumeAt; this.paused = null; this.emit('resume', d); });
     this._offDesync = client.on('ls.desync', (d) => { this.stats.desyncs++; this.emit('desync', d); });
     this._offEnd = client.on('ls.end', (r) => { this.result = r; this.dispose(); this.emit('end', r); });
   }
 
   dispose() {
     this.ended = true;
-    this._offTurn(); this._offDesync(); this._offEnd();
+    this._offTurn(); this._offDesync(); this._offEnd(); this._offPause(); this._offResume();
   }
 
   get spectating() { return this.slot < 0; }
 
   /** True while replaying a backlog (a late-joining observer). */
-  get catchingUp() { return this.targetTick() - this.tick > 8; }
+  get catchingUp() {
+    if (this.paused) return this.known * this.ticksPerTurn - this.tick > 8;
+    return this.targetTick() - this.tick > 8;
+  }
 
   /** Ticks the server has finalised the turns for, in real time (fractional). */
   serverTick() { return (this.client.serverNow() - this.startAt) / this.tickMs; }
@@ -115,6 +137,14 @@ export class LockstepSession extends Emitter {
 
   /** Advance the sim towards real time using the turns received so far. */
   update() {
+    if (this.paused) {
+      // Nothing new will arrive: play out the turns we have, with a bigger budget.
+      const goal = this.known * this.ticksPerTurn, t0 = performance.now();
+      while (this.tick < goal && performance.now() - t0 < this.catchUpMs * 3) this._stepTick();
+      this.alpha = 1;
+      this._checkReady();
+      return;
+    }
     const target = this.targetTick();
     const avail = this.known * this.ticksPerTurn;
     const goal = Math.min(Math.floor(target), avail);
@@ -127,6 +157,14 @@ export class LockstepSession extends Emitter {
     }
     if (this.tick >= avail && target > avail + 1) this.stats.stalls++;
     this.alpha = this.tick < Math.floor(target) ? 1 : Math.max(0, Math.min(1, target - (this.tick - 1)));
+    this._checkReady();
+  }
+
+  _checkReady() {
+    if (this._readyPending && this.tick >= this.replayTurns * this.ticksPerTurn) {
+      this._readyPending = false;
+      this.client.send('ls.ready');
+    }
   }
 
   _stepTick() {
@@ -140,7 +178,7 @@ export class LockstepSession extends Emitter {
     this.sim.step(this.state, cmds);
     this.tick++;
     this.emit('tick', this.tick);
-    if (this.tick % this.ticksPerTurn === 0 && this.hashEvery > 0 && this.slot >= 0 && this.sim.hash && (turn + 1) % this.hashEvery === 0) {
+    if (this.tick % this.ticksPerTurn === 0 && this.hashEvery > 0 && this.slot >= 0 && this.sim.hash && (turn + 1) % this.hashEvery === 0 && turn >= this.replayTurns) {
       const w = new BinaryWriter(9);
       w.u8(OP.LS_HASH).u32(turn).u32(this.sim.hash(this.state) >>> 0);
       this.client.sendRaw(w.finish());

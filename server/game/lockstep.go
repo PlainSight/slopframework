@@ -29,6 +29,19 @@ type LockstepConfig struct {
 	MaxTurnBytes int
 	// Params is game data sent to every client in ls.start (map, seed...).
 	Params any
+	// RejoinWindow, when non-zero, keeps the slot of a player whose
+	// connection drops for this long: the turn clock pauses (no turns are
+	// finalised, so every client freezes at the same point) and "ls.pause"
+	// is broadcast. If they reconnect and rejoin the room in time they get
+	// the turn log, fast-forward, and play resumes; otherwise the server
+	// surrenders for them. Zero: a dropped player surrenders at once.
+	RejoinWindow time.Duration
+	// ResumeDelay is the countdown before play continues after a pause
+	// (default 3s).
+	ResumeDelay time.Duration
+	// SyncTimeout caps how long a rejoining client may take to fast-forward
+	// before play resumes without it (default 30s).
+	SyncTimeout time.Duration
 }
 
 // LockstepCmd is one relayed command. An empty Data is a surrender, which
@@ -50,9 +63,19 @@ type DesyncHandler interface {
 
 type lsSlot struct {
 	player  *Player
+	id      string
+	name    string
+	pslot   int // the player's room slot, restored on rejoin
 	pending [][]byte
 	gone    bool
+	// Rejoin state: dropped (waiting for a reconnect) or syncing (rejoined,
+	// fast-forwarding); either pauses the turn clock until deadline.
+	dropped  bool
+	syncing  bool
+	deadline uint64
 }
+
+func (s *lsSlot) waiting() bool { return s.dropped || s.syncing }
 
 type lockstep struct {
 	cfg       LockstepConfig
@@ -63,6 +86,8 @@ type lockstep struct {
 	log       *wire.Writer // varu turnDelta, u8 n, n × (u8 slot, varu len, bytes)
 	logLast   int64
 	hashes    map[uint32]map[int]uint32
+	paused    bool
+	resumeAt  uint64 // no turn is finalised before this tick
 }
 
 // StartLockstep begins a lockstep session with the current players as slots
@@ -79,12 +104,18 @@ func (r *Room) StartLockstep(cfg LockstepConfig) {
 	if cfg.MaxTurnBytes <= 0 {
 		cfg.MaxTurnBytes = 2048
 	}
+	if cfg.ResumeDelay <= 0 {
+		cfg.ResumeDelay = 3 * time.Second
+	}
+	if cfg.SyncTimeout <= 0 {
+		cfg.SyncTimeout = 30 * time.Second
+	}
 	ls := &lockstep{
 		cfg: cfg, startTick: r.tick + 1 + uint64(cfg.Delay/r.tickDur),
 		log: wire.NewWriter(1024), logLast: -1, hashes: map[uint32]map[int]uint32{},
 	}
 	for i, p := range r.players {
-		ls.slots = append(ls.slots, &lsSlot{player: p})
+		ls.slots = append(ls.slots, &lsSlot{player: p, id: p.ID, name: p.Name, pslot: p.Slot})
 		ls.infos = append(ls.infos, rbSlotInfo{i, p.ID, p.Name})
 	}
 	r.ls = ls
@@ -100,6 +131,11 @@ func (r *Room) StartLockstep(cfg LockstepConfig) {
 func (r *Room) StopLockstep(result any) {
 	if r.ls == nil {
 		return
+	}
+	for _, s := range r.ls.slots {
+		if s.dropped {
+			r.srv.clearRejoin(s.id, r)
+		}
 	}
 	r.ls = nil
 	r.Broadcast("ls.end", result)
@@ -138,7 +174,110 @@ func (ls *lockstep) startMsg(r *Room, slot int, withLog bool) map[string]any {
 		m["log"] = base64.StdEncoding.EncodeToString(ls.log.B)
 		m["logTurns"] = ls.next
 	}
+	if ls.paused {
+		m["pause"] = ls.pauseMsg(r)
+	}
 	return m
+}
+
+// pauseMsg lists the slots play is waiting for: {waiting: [{slot, name,
+// state: "dropped"|"syncing", until (server ms)}]}.
+func (ls *lockstep) pauseMsg(r *Room) map[string]any {
+	var w []map[string]any
+	for i, s := range ls.slots {
+		if !s.waiting() {
+			continue
+		}
+		state := "dropped"
+		if s.syncing {
+			state = "syncing"
+		}
+		w = append(w, map[string]any{"slot": i, "name": s.name, "state": state, "until": r.TickTime(s.deadline)})
+	}
+	return map[string]any{"waiting": w}
+}
+
+// drop keeps a disconnected player's slot open for RejoinWindow. Returns
+// false if the session doesn't allow rejoining (the caller surrenders).
+func (ls *lockstep) drop(r *Room, p *Player) bool {
+	if ls.cfg.RejoinWindow <= 0 {
+		return false
+	}
+	_, s := ls.slotOf(p)
+	if s == nil || s.gone {
+		return false
+	}
+	s.player, s.dropped, s.syncing = nil, true, false
+	s.deadline = r.tick + uint64(ls.cfg.RejoinWindow/r.tickDur)
+	r.srv.setRejoin(s.id, r)
+	ls.paused = true
+	r.Broadcast("ls.pause", ls.pauseMsg(r))
+	return true
+}
+
+// rejoinSlot returns the dropped slot waiting for player id, or -1.
+func (ls *lockstep) rejoinSlot(id string) int {
+	for i, s := range ls.slots {
+		if s.dropped && s.id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// rejoin gives slot i to p, who now fast-forwards through the log.
+func (ls *lockstep) rejoin(r *Room, i int, p *Player) {
+	s := ls.slots[i]
+	s.player, s.dropped, s.syncing = p, false, true
+	s.deadline = r.tick + uint64(ls.cfg.SyncTimeout/r.tickDur)
+	r.srv.clearRejoin(s.id, r)
+	p.Session.SendEvent("ls.start", ls.startMsg(r, i, true))
+	r.Broadcast("ls.pause", ls.pauseMsg(r))
+}
+
+// ready: a rejoined player has caught up.
+func (ls *lockstep) ready(r *Room, p *Player) {
+	if _, s := ls.slotOf(p); s != nil && s.syncing {
+		s.syncing = false
+		ls.update(r)
+	}
+}
+
+// update expires deadlines and resumes play once nobody is waited for.
+// Called every tick while paused.
+func (ls *lockstep) update(r *Room) {
+	changed := false
+	for _, s := range ls.slots {
+		if !s.waiting() || r.tick < s.deadline {
+			continue
+		}
+		changed = true
+		if s.dropped {
+			// Didn't come back in time: surrender for them.
+			s.dropped, s.gone = false, true
+			s.pending = append(s.pending, nil)
+			r.srv.clearRejoin(s.id, r)
+		} else {
+			s.syncing = false // too slow to catch up: it continues from wherever it is
+		}
+	}
+	for _, s := range ls.slots {
+		if s.waiting() {
+			if changed {
+				r.Broadcast("ls.pause", ls.pauseMsg(r))
+			}
+			return
+		}
+	}
+	// Resume: turn `next` is finalised ResumeDelay from now; startTick is
+	// moved so turn timing stays startTick + turn*TurnEvery.
+	ls.paused = false
+	ls.resumeAt = r.tick + uint64(ls.cfg.ResumeDelay/r.tickDur)
+	ls.startTick = ls.resumeAt - uint64(ls.next)*uint64(ls.cfg.TurnEvery)
+	r.Broadcast("ls.resume", map[string]any{"startAt": r.TickTime(ls.startTick), "resumeAt": r.TickTime(ls.resumeAt)})
+	if len(r.players) == 0 && len(r.spectators) == 0 {
+		r.Close()
+	}
 }
 
 func (ls *lockstep) slotOf(p *Player) (int, *lsSlot) {
@@ -210,7 +349,11 @@ func (ls *lockstep) hash(r *Room, p *Player, b []byte) {
 }
 
 func (ls *lockstep) step(r *Room) {
-	if (r.tick-ls.startTick)%uint64(ls.cfg.TurnEvery) != 0 {
+	if ls.paused {
+		ls.update(r)
+		return
+	}
+	if r.tick < ls.resumeAt || (r.tick-ls.startTick)%uint64(ls.cfg.TurnEvery) != 0 {
 		return
 	}
 	turn := ls.next

@@ -30,6 +30,9 @@ const (
 	// ReportWait is how long the server waits for the other player to confirm
 	// a reported result before accepting it.
 	ReportWait = 15 * time.Second
+	// RejoinWindow is how long a match pauses for a player whose connection
+	// drops before the server surrenders for them.
+	RejoinWindow = 60 * time.Second
 )
 
 // New builds the Ironvale server. cfg.DB is required.
@@ -361,6 +364,8 @@ func (m *match) start(r *game.Room) {
 		TurnEvery: TurnEvery,
 		Delay:     1500 * time.Millisecond,
 		HashEvery: HashEvery,
+		// A dropped player has a minute to reconnect; the match pauses meanwhile.
+		RejoinWindow: RejoinWindow,
 		Params:    map[string]any{"seed": rand.Uint32(), "races": races, "teams": teams, "mode": m.mode},
 	})
 }

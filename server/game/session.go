@@ -81,13 +81,17 @@ func (s *Session) run(parent context.Context) {
 	s.PlayerID, s.Name = claims.Sub, claims.Name
 	s.srv.register(s)
 	defer s.srv.unregister(s)
-	defer s.leaveRoom()
-	s.sendJSON(map[string]any{
+	defer s.dropRoom()
+	welcome := map[string]any{
 		"t":      "welcome",
 		"player": map[string]string{"id": s.PlayerID, "name": s.Name},
 		"server": map[string]string{"name": s.srv.cfg.Name},
 		"time":   Now(),
-	})
+	}
+	if id := s.srv.rejoinRoom(s.PlayerID); id != "" {
+		welcome["rejoin"] = id // a match is holding this player's slot
+	}
+	s.sendJSON(welcome)
 
 	for {
 		typ, data, err := s.conn.Read(s.ctx)
@@ -168,6 +172,13 @@ func (s *Session) handleBinary(data []byte) {
 func (s *Session) leaveRoom() {
 	if r := s.Room(); r != nil {
 		r.leave(s)
+	}
+}
+
+// dropRoom: the connection closed.
+func (s *Session) dropRoom() {
+	if r := s.Room(); r != nil {
+		r.drop(s)
 	}
 }
 

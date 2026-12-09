@@ -220,6 +220,19 @@ after it is sent, for both players at once.
   injects one for a player who disconnects, so every client's sim ends the
   match the same way. Clients report the result and the room accepts it once
   the remaining players agree.
+* **Dropped players** (`RejoinWindow`): a connection that closes (as opposed
+  to an explicit `room.leave`) keeps the player's slot. The server stops
+  finalising turns, so every client runs out of turns and freezes on the same
+  tick, and broadcasts `ls.pause` {waiting: [{slot, name, state, until}]}.
+  While a slot is held, the server's `welcome` carries `rejoin: roomId` for
+  that player, and `GameClient` rejoins automatically (after a reconnect or a
+  page reload). The rejoined player gets `ls.start` with the log and its old
+  slot, fast-forwards, and sends the room message `ls.ready`; then, after a
+  short countdown, `ls.resume` {startAt, resumeAt} moves the turn clock so
+  turn N+1 follows turn N. If they don't return in time the server injects
+  their surrender. A rejoiner that hasn't caught up within `SyncTimeout`
+  doesn't hold the others up any longer. Handlers get `OnDrop` / `OnRejoin`
+  (optional) instead of `OnLeave` for these.
 * `LocalLockstep` runs the same sim offline (CPU games, the menu demo) with
   speed and pause.
 
@@ -308,6 +321,9 @@ size so menus and the game share one pixel grid.
   lockstep game), with explored terrain and remembered buildings.
 * Commands are small binary messages (`cmd.js`); the server validates only
   their size. The CPU (`ai.js`) issues the same commands as a player.
+* A player whose connection drops has 60 s to come back (reconnect or reload
+  the page); the match pauses for everyone meanwhile, and the client blocks
+  orders while paused.
 * Server: lobby with race (and, in 2v2, team) picks, `StartLockstep` with a
   random seed. The server never decides who won: every client reports
   `{winner, places}` from its own sim, and the room accepts it once all
@@ -317,5 +333,5 @@ size so menus and the game share one pixel grid.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running
-match · persistent (non-match) rooms · per-game cookie isolation if untrusted games
-are ever hosted.
+rollback or state-sync match (lockstep matches support it) · persistent (non-match)
+rooms · per-game cookie isolation if untrusted games are ever hosted.

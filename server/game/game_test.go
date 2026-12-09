@@ -40,6 +40,7 @@ func (t *testRoom) OnFrame(r *Room, f uint32, in []uint32) {
 }
 
 type tclient struct {
+	welcome map[string]any
 	t    *testing.T
 	c    *websocket.Conn
 	ctx  context.Context
@@ -75,7 +76,7 @@ func dial(t *testing.T, url string, priv ed25519.PrivateKey, sub string) *tclien
 		}
 	}()
 	tc.send(map[string]any{"t": "hello", "token": tok, "v": 1})
-	tc.expect("welcome", "")
+	tc.welcome = tc.expect("welcome", "")
 	return tc
 }
 

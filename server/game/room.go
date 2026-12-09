@@ -58,6 +58,18 @@ type FrameHandler interface {
 	OnFrame(r *Room, frame uint32, inputs []uint32)
 }
 
+// DropHandler is told, instead of OnLeave, when a player's connection drops
+// mid-match and the lockstep session holds their slot for a rejoin. If they
+// don't come back, the session surrenders for them (an empty command).
+type DropHandler interface {
+	OnDrop(r *Room, p *Player)
+}
+
+// RejoinHandler is told when a dropped player takes their slot back.
+type RejoinHandler interface {
+	OnRejoin(r *Room, p *Player)
+}
+
 // CloseHandler is told when the room shuts down.
 type CloseHandler interface {
 	OnClose(r *Room)
@@ -234,7 +246,7 @@ func (r *Room) doTick() {
 	if r.rb != nil && r.tick >= r.rb.startTick {
 		r.rb.step(r)
 	}
-	if r.ls != nil && r.tick >= r.ls.startTick {
+	if r.ls != nil && (r.ls.paused || r.tick >= r.ls.startTick) {
 		r.ls.step(r)
 	}
 	if r.ss != nil && r.tick%uint64(r.ss.every) == 0 {
@@ -407,6 +419,22 @@ func (r *Room) join(s *Session, spectate bool) (RoomInfo, error) {
 			return
 		}
 		p := &Player{Session: s, ID: s.PlayerID, Name: s.Name, Slot: -1, Spectator: spectate}
+		// A player whose connection dropped mid-match takes their seat back.
+		if !spectate && r.ls != nil {
+			if i := r.ls.rejoinSlot(s.PlayerID); i >= 0 {
+				p.Slot = r.ls.slots[i].pslot
+				r.players = append(r.players, p)
+				sort.Slice(r.players, func(i, j int) bool { return r.players[i].Slot < r.players[j].Slot })
+				s.room.Store(r)
+				r.ls.rejoin(r, i, p)
+				if h, ok := r.handler.(RejoinHandler); ok {
+					h.OnRejoin(r, p)
+				}
+				r.Publish()
+				ch <- res{info: r.info()}
+				return
+			}
+		}
 		if spectate {
 			r.spectators = append(r.spectators, p)
 		} else {
@@ -462,11 +490,18 @@ func (r *Room) freeSlot() int {
 
 // leave removes a session; safe from any goroutine; waits for completion.
 func (r *Room) leave(s *Session) {
-	r.sync(func() { r.removeSession(s) })
+	r.sync(func() { r.removeSession(s, false) })
 	s.room.CompareAndSwap(r, nil)
 }
 
-func (r *Room) removeSession(s *Session) {
+// drop is leave for a connection that closed (rather than an explicit
+// leave): a lockstep match with a RejoinWindow keeps the player's slot.
+func (r *Room) drop(s *Session) {
+	r.sync(func() { r.removeSession(s, true) })
+	s.room.CompareAndSwap(r, nil)
+}
+
+func (r *Room) removeSession(s *Session, dropped bool) {
 	var gone *Player
 	for i, p := range r.players {
 		if p.Session == s {
@@ -495,13 +530,19 @@ func (r *Room) removeSession(s *Session) {
 	if r.iq != nil {
 		delete(r.iq.players, gone)
 	}
+	held := false
 	if r.ls != nil {
-		r.ls.leave(gone)
+		if held = dropped && !gone.Spectator && r.ls.drop(r, gone); !held {
+			r.ls.leave(gone)
+		}
 	}
-	if h, ok := r.handler.(LeaveHandler); ok {
+	if h, ok := r.handler.(DropHandler); ok && held {
+		h.OnDrop(r, gone)
+	} else if h, ok := r.handler.(LeaveHandler); ok {
 		h.OnLeave(r, gone)
 	}
-	if len(r.players) == 0 && len(r.spectators) == 0 {
+	// An empty room stays open while it waits for a dropped player.
+	if len(r.players) == 0 && len(r.spectators) == 0 && !(r.ls != nil && r.ls.paused) {
 		r.Close()
 		return
 	}
@@ -509,7 +550,7 @@ func (r *Room) removeSession(s *Session) {
 }
 
 // Kick removes a member from the room.
-func (r *Room) Kick(p *Player) { r.removeSession(p.Session) }
+func (r *Room) Kick(p *Player) { r.removeSession(p.Session, false) }
 
 // Close shuts the room down, removing all members.
 func (r *Room) Close() {
@@ -522,6 +563,13 @@ func (r *Room) Close() {
 	}
 	r.players, r.spectators = nil, nil
 	r.closed = true
+	if r.ls != nil {
+		for _, sl := range r.ls.slots {
+			if sl.dropped {
+				r.srv.clearRejoin(sl.id, r)
+			}
+		}
+	}
 	if h, ok := r.handler.(CloseHandler); ok {
 		h.OnClose(r)
 	}
@@ -533,6 +581,10 @@ func (r *Room) deliverMessage(s *Session, event string, data json.RawMessage) {
 	r.Do(func() {
 		p := r.memberBySession(s)
 		if p == nil {
+			return
+		}
+		if event == "ls.ready" && r.ls != nil {
+			r.ls.ready(r, p)
 			return
 		}
 		if h, ok := r.handler.(MessageHandler); ok {

@@ -91,6 +91,7 @@ type Server struct {
 	codes    map[string]*Room
 	kinds    map[string]roomKind
 	rpcs     map[string]RPCFunc
+	rejoin   map[string]*Room // player id -> lockstep match holding their slot
 
 	onConnect    func(*Session)
 	onDisconnect func(*Session)
@@ -110,7 +111,32 @@ func New(cfg Config) *Server {
 		codes:    map[string]*Room{},
 		kinds:    map[string]roomKind{},
 		rpcs:     map[string]RPCFunc{},
+		rejoin:   map[string]*Room{},
 	}
+}
+
+func (s *Server) setRejoin(id string, r *Room) {
+	s.mu.Lock()
+	s.rejoin[id] = r
+	s.mu.Unlock()
+}
+
+func (s *Server) clearRejoin(id string, r *Room) {
+	s.mu.Lock()
+	if s.rejoin[id] == r {
+		delete(s.rejoin, id)
+	}
+	s.mu.Unlock()
+}
+
+// rejoinRoom returns the id of a room holding a slot for player id, or "".
+func (s *Server) rejoinRoom(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.rejoin[id]; r != nil {
+		return r.ID
+	}
+	return ""
 }
 
 // Name returns the configured game name.
