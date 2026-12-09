@@ -177,6 +177,7 @@ export class CPU {
     }
     if (!danger) produce();
     // 6. Army control.
+    this.workers = workers;
     this.control(s, sec.ctl, army, blds, main);
     // Priority when actions are scarce: fight, produce, workers, supply, build, then mining.
     return [...sec.ctl, ...sec.prod, ...sec.workers, ...sec.supply, ...sec.build, ...sec.eco];
@@ -303,8 +304,21 @@ export class CPU {
     const supply = army.reduce((n, u) => n + UNITS[u.type].supply, 0);
     const idle = army.filter((u) => u.order.t === O_IDLE);
     if (threat && !this.attacking) {
-      const ids = army.filter((u) => u.order.t !== O_ATTACK).map((u) => u.id);
-      if (ids.length) out.push(encode.amove(ids, threat.x, threat.y));
+      // Outnumbered: gather at the main and fight there (workers, Hall gun) instead of
+      // trickling out to meet the enemy.
+      let foes = 0;
+      for (const e of s.ents) if (e.alive && e.kind === K_UNIT && e.owner >= 0 && e.team !== s.players[this.slot].team && UNITS[e.type].role !== WORKER && Math.hypot(e.x - threat.x, e.y - threat.y) < 10 * T) foes += UNITS[e.type].supply;
+      const outnumbered = foes > supply;
+      const atHome = Math.hypot(threat.x - main.x, threat.y - main.y) < 9 * T;
+      const [gx, gy] = outnumbered && !atHome ? [main.x, main.y] : [threat.x, threat.y];
+      const ids = army.filter((u) => u.order.t !== O_ATTACK && (u.order.t === O_IDLE || Math.hypot(u.order.x - gx, u.order.y - gy) > 3 * T)).map((u) => u.id);
+      if (ids.length) out.push(encode.amove(ids, gx, gy));
+      // Enemy in the base and we are outnumbered: pull the miners too (they go back to mining
+      // once idle again).
+      if (outnumbered && atHome) {
+        const pull = this.workers.filter((w) => w.order.t === O_GATHER && !w.inside && w.carry === 0).map((w) => w.id);
+        if (pull.length) out.push(encode.amove(pull, threat.x, threat.y));
+      }
       return;
     }
     if (!this.attacking && supply >= this.wave) {

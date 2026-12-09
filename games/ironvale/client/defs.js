@@ -26,7 +26,7 @@ export const UNITS = [
   // Forge
   { name: 'Rigger', race: 0, role: WORKER, key: 'R', hp: 40, armor: 0, speed: 36, radius: 80, sight: 7, range: 24, dmg: 4, cd: 30, air: false, hitsAir: false, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 240, from: 0,
     desc: 'Gathers ore and flux. Builds Forge structures and stays until they are done.' },
-  { name: 'Trooper', race: 0, role: BASIC, key: 'T', hp: 60, armor: 1, speed: 29, radius: 80, sight: 8, range: 1024, dmg: 7, cd: 26, air: false, hitsAir: true, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 300, from: 3,
+  { name: 'Trooper', race: 0, role: BASIC, key: 'T', hp: 60, armor: 1, speed: 29, radius: 80, sight: 8, range: 1024, dmg: 7, cd: 26, air: false, hitsAir: true, hitsGround: true, splash: 0, ore: 50, flux: 0, supply: 1, time: 270, from: 3,
     desc: 'Rifle infantry. Shoots ground and air.' },
   { name: 'Outrider', race: 0, role: RAIDER, key: 'O', hp: 80, armor: 0, speed: 51, radius: 100, sight: 9, range: 40, dmg: 9, cd: 20, air: false, hitsAir: false, hitsGround: true, splash: 0, ore: 75, flux: 25, supply: 2, time: 360, from: 3,
     desc: 'Fast bike with a shock lance. Great for raiding workers.' },
