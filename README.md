@@ -9,7 +9,7 @@ A small foundation for browser games that need graphics and multiplayer without 
   - **Blockfall** (`games/blockfall`): 1–8 player falling-block versus with garbage, solo mode, spectating and ratings. Rollback.
   - **Brawlbit** (`games/brawlbit`): a 1v1 pixel-art fighting game at 60 fps with rollback netcode, three original fighters, specials, combos, a CPU opponent, local versus, training mode and chunky pixel menus.
   - **Kartwheel** (`games/kartwheel`): low-poly 3D kart racing for up to six, with bots, drifting, items and boost pads. Server-authoritative state sync with client-side prediction.
-  - **Ironvale** (`games/ironvale`): a real-time strategy game for 1v1, 2v2 or free-for-all (3–4 players on a four-corner map). Two races (Forge and Bloom), five units each, ore and flux, building and gathering, fog of war shared with allies, CPU opponents and allies, and mid-match observers. Deterministic lockstep; the server only relays commands.
+  - **Ironvale** (`games/ironvale`): a real-time strategy game for 1v1, 2v2 or free-for-all (3–4 players on a four-corner map). Two races (Forge and Bloom), five units each, ore and flux, building and gathering, fog of war shared with allies, CPU opponents and allies, and mid-match observers. Isometric view with pixel-art creature sprites painted in code. Deterministic lockstep; the server only relays commands.
 
 Design decisions and the wire protocol are in [docs/DESIGN.md](docs/DESIGN.md).
 

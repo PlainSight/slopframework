@@ -124,6 +124,20 @@ export class Batch2D {
   push() { this._stack.push(this._m.slice()); return this; }
   pop() { const m = this._stack.pop(); if (m) this._m = m; return this; }
   resetTransform() { this._m = [1, 0, 0, 1, 0, 0]; return this; }
+  /**
+   * Replace the current transform with the affine matrix (a, b, c, d, e, f):
+   * x' = a·x + c·y + e, y' = b·x + d·y + f. Any affine map works, e.g. an
+   * isometric ground plane: setTransform(z, z / 2, -z, z / 2, ox, oy).
+   */
+  setTransform(a, b, c, d, e, f) { this._m = [a, b, c, d, e, f]; return this; }
+  /** Post-multiply the current transform by (a, b, c, d, e, f). */
+  transform(a, b, c, d, e, f) {
+    const [m0, m1, m2, m3, m4, m5] = this._m;
+    this._m = [m0 * a + m2 * b, m1 * a + m3 * b, m0 * c + m2 * d, m1 * c + m3 * d, m0 * e + m2 * f + m4, m1 * e + m3 * f + m5];
+    return this;
+  }
+  /** The current transform as [a, b, c, d, e, f]. */
+  getTransform() { return this._m.slice(); }
   translate(x, y) { const m = this._m; m[4] += m[0] * x + m[2] * y; m[5] += m[1] * x + m[3] * y; return this; }
   scale(sx, sy = sx) { const m = this._m; m[0] *= sx; m[1] *= sx; m[2] *= sy; m[3] *= sy; return this; }
   rotate(rad) {

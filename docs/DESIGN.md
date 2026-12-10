@@ -319,6 +319,16 @@ size so menus and the game share one pixel grid.
   depots/pods.
 * Fog of war is client-side only (the full state is on every client, as in any
   lockstep game), with explored terrain and remembered buildings.
+* Presentation is 2:1 isometric over the top-down sim grid (`render.js`). The
+  ground plane (terrain, footprints, fog, shadows, selection rings, order marks)
+  is drawn in flat tile space through `Batch2D.setTransform`; walls use the same
+  trick with a vertical axis. Upright things (cliffs, crystals, buildings, units)
+  are sorted back to front by ground depth. Units are pixel-art creature sprites
+  painted in code at load time (`sprites.js`: one sheet per team colour, two
+  facings mirrored to four, idle/walk/attack frames);
+  `node games/ironvale/tools/sprites.mjs <dir>` exports the sheets as PNG.
+  Picking projects back to the ground, with units and buildings hit-tested by
+  their upright screen shapes.
 * Commands are small binary messages (`cmd.js`); the server validates only
   their size. The CPU (`ai.js`) issues the same commands as a player.
 * A player whose connection drops has 60 s to come back (reconnect or reload

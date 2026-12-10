@@ -1,10 +1,19 @@
-// Ironvale rendering: top-down 2D with the library Batch2D. Everything is
-// drawn from primitives (no image assets). Positions are interpolated between
-// sim ticks; fog of war is per tile, computed from the viewer's units.
-import { T, UNITS, BLDS, SLOT_COLORS, RACES, WORKER, BASIC, RAIDER, SIEGE, FLYER, B_MAIN, B_SUPPLY, B_EXTRACT, B_PROD, B_TECH } from './defs.js';
-import { K_UNIT, K_BLD, K_ORE, K_VENT, O_GATHER } from './sim.js';
+// Ironvale rendering: isometric 2D with the library Batch2D. The sim is a
+// top-down grid; here the ground plane is projected 2:1 isometric through a
+// batch transform, so ground art (terrain, footprints, fog, shadows, rings) is
+// drawn in flat tile space. Upright things (cliffs, crystals, buildings, unit
+// sprites) are drawn in screen space, sorted back to front. Units are pixel-art
+// creature sprites painted at load time (sprites.js); everything else is drawn
+// from primitives. Positions are interpolated between sim ticks; fog of war is
+// per tile, computed from the viewer's units.
+import { T, UNITS, BLDS, SLOT_COLORS, RACES, SIEGE, RAIDER, FLYER, B_MAIN, B_SUPPLY, B_EXTRACT, B_PROD, B_TECH } from './defs.js';
+import { K_UNIT, K_BLD, K_ORE, K_VENT } from './sim.js';
+import { paintSheet, frameRect, CELL, ANCHOR_X, ANCHOR_Y, FRAMES } from './sprites.js';
 
-export const TS = 32; // screen px per tile at zoom 1
+/** Flat ground px per tile; also the screen px per tile edge scale at zoom 1. */
+export const TS = 32;
+/** Sprite pixels to screen px at zoom 1. */
+const SPRITE_SCALE = 2;
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const hash2 = (x, y) => { let h = Math.imul(x * 374761393 + y * 668265263, 1274126177); h ^= h >>> 13; return (h >>> 0) / 4294967296; };
@@ -71,28 +80,100 @@ export class Fog {
 
 // --- view ---------------------------------------------------------------------------------
 
-/** Camera: world px = tile * TS * zoom; (x, y) is the screen's top-left in world px at zoom 1. */
+/**
+ * Isometric camera. A tile (tx, ty) sits at iso px ((tx - ty) * TS, (tx + ty) * TS / 2);
+ * (x, y) is the screen's top-left in iso px at zoom 1. Flat ground space is tile * TS.
+ */
 export class View {
   constructor() { this.x = 0; this.y = 0; this.zoom = 1; this.w = 800; this.h = 600; }
   get ts() { return TS * this.zoom; }
-  /** sub-units -> screen px */
-  sx(x) { return (x / T) * this.ts - this.x * this.zoom; }
-  sy(y) { return (y / T) * this.ts - this.y * this.zoom; }
-  /** screen px -> sub-units */
-  wx(px) { return ((px + this.x * this.zoom) / this.ts) * T; }
-  wy(py) { return ((py + this.y * this.zoom) / this.ts) * T; }
-  centerOn(x, y) { this.x = (x / T) * TS - this.w / 2 / this.zoom; this.y = (y / T) * TS - this.h / 2 / this.zoom; }
+  /** sub-units -> screen px (on the ground) */
+  px(x, y) { return (((x - y) / T) * TS - this.x) * this.zoom; }
+  py(x, y) { return (((x + y) / T) * TS * 0.5 - this.y) * this.zoom; }
+  /** screen px -> sub-units on the ground plane */
+  wx(sx, sy) { const a = (sx / this.zoom + this.x) / TS, b = ((sy / this.zoom + this.y) * 2) / TS; return ((a + b) / 2) * T; }
+  wy(sx, sy) { const a = (sx / this.zoom + this.x) / TS, b = ((sy / this.zoom + this.y) * 2) / TS; return ((b - a) / 2) * T; }
+  /** Put world point (x, y) at screen point (sx, sy). */
+  anchor(x, y, sx, sy) { this.x = ((x - y) / T) * TS - sx / this.zoom; this.y = ((x + y) / T) * TS * 0.5 - sy / this.zoom; }
+  centerOn(x, y, bottomPad = 0) { this.anchor(x, y, this.w / 2, (this.h - bottomPad) / 2); }
+  /** Zoom about a screen point, keeping the ground under it fixed. */
+  zoomAt(sx, sy, zoom) { const x = this.wx(sx, sy), y = this.wy(sx, sy); this.zoom = zoom; this.anchor(x, y, sx, sy); }
+  /** Keep the centre of the view over the map. */
   clamp(W, H, bottomPad) {
-    const maxX = W * TS - this.w / this.zoom, maxY = H * TS - (this.h - bottomPad) / this.zoom;
-    this.x = Math.max(-40, Math.min(maxX + 40, this.x));
-    this.y = Math.max(-40, Math.min(maxY + 40, this.y));
+    const sx = this.w / 2, sy = (this.h - bottomPad) / 2;
+    const x = this.wx(sx, sy), y = this.wy(sx, sy);
+    const cx = Math.max(0, Math.min(W * T, x)), cy = Math.max(0, Math.min(H * T, y));
+    if (cx !== x || cy !== y) this.anchor(cx, cy, sx, sy);
   }
+  /** Tile range covering the screen (with a margin for tall things). */
+  tileRange(W, H, margin = 3) {
+    const xs = [], ys = [];
+    for (const [sx, sy] of [[0, 0], [this.w, 0], [0, this.h], [this.w, this.h]]) { xs.push(this.wx(sx, sy) / T); ys.push(this.wy(sx, sy) / T); }
+    return {
+      x0: Math.max(0, Math.floor(Math.min(...xs)) - margin), x1: Math.min(W - 1, Math.ceil(Math.max(...xs)) + margin),
+      y0: Math.max(0, Math.floor(Math.min(...ys)) - margin), y1: Math.min(H - 1, Math.ceil(Math.max(...ys)) + margin),
+    };
+  }
+  // Batch transforms: draw in flat ground px (tile * TS) and land on the iso screen.
+  /** The ground plane, lifted h screen px (at zoom 1). */
+  ground(b, h = 0) { const z = this.zoom; b.setTransform(z, z / 2, -z, z / 2, -this.x * z, (-this.y - h) * z); }
+  /** A vertical wall along y = fy (flat px): draw rects in (flat x, height) space. */
+  wallY(b, fy) { const z = this.zoom; b.setTransform(z, z / 2, 0, -z, (-fy - this.x) * z, (fy / 2 - this.y) * z); }
+  /** A vertical wall along x = fx (flat px): draw rects in (flat y, height) space. */
+  wallX(b, fx) { const z = this.zoom; b.setTransform(-z, z / 2, 0, -z, (fx - this.x) * z, (fx / 2 - this.y) * z); }
 }
+
+/** A "view" for drawing in flat ground px under View.ground(). */
+export const FLAT = { sx: (x) => (x / T) * TS, sy: (y) => (y / T) * TS, ts: TS, zoom: 1 };
 
 // --- palette ---------------------------------------------------------------------------------
 
-const GROUND = ['#4b5d3a', '#506340', '#475836', '#53653f'];
-const ROCK = '#5d5a55', ROCK_HI = '#77736b', ROCK_LO = '#3e3c39';
+const GROUND = ['#5b7a3f', '#62824a', '#577539', '#668748'];
+const GROUND_DOT = '#7fa25c', GROUND_FLOWER = ['#f2e27a', '#f59ab5', '#ffffff'];
+const ROCK_TOP = ['#8a8378', '#938b7f'], ROCK_S = '#6b655c', ROCK_E = '#544f48', ROCK_EDGE = '#a59d90';
+const ROCK_H = 14; // cliff height, screen px at zoom 1
+
+/** Darken a '#rrggbb' colour (for remembered things in the fog). */
+const dimCache = new Map();
+function dim(c, f = 0.5) {
+  const k = c + f;
+  let r = dimCache.get(k);
+  if (!r) {
+    const n = parseInt(c.slice(1, 7), 16);
+    const ch = (v) => Math.round(v * f).toString(16).padStart(2, '0');
+    r = '#' + ch(n >> 16) + ch((n >> 8) & 255) + ch(n & 255) + c.slice(7);
+    dimCache.set(k, r);
+  }
+  return r;
+}
+
+// --- sprites -----------------------------------------------------------------------------------
+
+/** Unit sprite sheets per team colour, created on first use. */
+const sheets = new Map();
+let spriteGL = null, SpriteTexture = null;
+/** Give the renderer a GL context for sprite textures (call once at startup). */
+export function initSprites(gl, Texture) { spriteGL = gl; SpriteTexture = Texture; }
+function sheetFor(color) {
+  let t = sheets.get(color);
+  if (!t && spriteGL) { t = new SpriteTexture(spriteGL, paintSheet(color), { filter: 'nearest' }); sheets.set(color, t); }
+  return t;
+}
+
+/**
+ * Draw a unit sprite with its ground contact at (x, y).
+ * @param {number} scale screen px per sprite px
+ * @param {number} sdx screen-space facing x, @param {number} sdy screen-space facing y
+ */
+export function drawSprite(b, type, color, x, y, scale, sdx, sdy, col, alpha = 1) {
+  const tex = sheetFor(color);
+  if (!tex) return;
+  const r = frameRect(type, sdy < -0.2, col);
+  const flip = sdx < 0;
+  const w = CELL * scale;
+  const ox = flip ? x - (CELL - ANCHOR_X) * scale : x - ANCHOR_X * scale;
+  b.image(tex, ox, y - ANCHOR_Y * scale, w, w, { ...r, flipX: flip, color: alpha < 1 ? [1, 1, 1, alpha] : undefined });
+}
 
 // --- world ------------------------------------------------------------------------------------
 
@@ -101,123 +182,230 @@ const ROCK = '#5d5a55', ROCK_HI = '#77736b', ROCK_LO = '#3e3c39';
  * @param {import('../lib/slop/index.js').Batch2D} b
  * @param {any} s sim state
  * @param {View} v
- * @param {{fog: Fog, slot: number, alpha: number, sel: Set<number>, angles: Map<number, number>, time: number, hover: number}} o
+ * @param {{fog: Fog, slot: number, alpha: number, sel: Set<number>, angles: Map<number, number>, time: number, hover: number,
+ *   overlay?: (b: any, F: typeof FLAT) => void}} o  overlay draws extra ground marks (flat px, under the fog)
  */
 export function drawWorld(b, s, v, o) {
-  const ts = v.ts;
-  const x0 = Math.max(0, Math.floor(v.wx(0) / T)), y0 = Math.max(0, Math.floor(v.wy(0) / T));
-  const x1 = Math.min(s.W - 1, Math.floor(v.wx(v.w) / T)), y1 = Math.min(s.H - 1, Math.floor(v.wy(v.h) / T));
-  b.rect(0, 0, v.w, v.h, '#0b0f0a');
-  // Ground and rock.
+  const { fog } = o;
+  const { x0, y0, x1, y1 } = v.tileRange(s.W, s.H);
+  b.rect(0, 0, v.w, v.h, '#07090a');
+  const inRange = (e) => !(e.tx > x1 + 1 || e.tx + e.w < x0 - 1 || e.ty > y1 + 1 || e.ty + e.h < y0 - 1);
+  const pos = (e) => [lerp(e.px, e.x, o.alpha), lerp(e.py, e.y, o.alpha)];
+
+  // 1. Ground plane.
+  v.ground(b);
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
-      const px = v.sx(x * T), py = v.sy(y * T);
-      if (s.rock[y * s.W + x]) {
-        b.rect(px, py, ts + 0.5, ts + 0.5, ROCK);
-      } else {
-        const h = hash2(x, y);
-        b.rect(px, py, ts + 0.5, ts + 0.5, GROUND[(h * 4) | 0]);
-        if (h > 0.86) b.circle(px + ts * (0.2 + h * 0.5), py + ts * hash2(y, x), ts * 0.06, '#6a7f4f');
+      const px = x * TS, py = y * TS, i = y * s.W + x;
+      if (s.rock[i]) { b.rect(px, py, TS + 1.5, TS + 1.5, ROCK_E); continue; }
+      const h = hash2(x, y);
+      b.rect(px, py, TS + 1.5, TS + 1.5, GROUND[(h * 4) | 0]);
+      if (h > 0.82) b.circle(px + TS * (0.2 + h * 0.5), py + TS * hash2(y, x), 2.2, GROUND_DOT);
+      if (h > 0.965) b.circle(px + TS * 0.5, py + TS * 0.4, 2, GROUND_FLOWER[(hash2(x + 3, y) * 3) | 0]);
+    }
+  }
+  for (const e of s.ents) {
+    if (!e.alive || e.kind !== K_VENT || !inRange(e) || (!fog.all && !fog.exploredRect(e))) continue;
+    drawVent(b, e, o.time);
+  }
+  // Building footprints: shadow, selection.
+  for (const e of s.ents) {
+    if (!e.alive || e.kind !== K_BLD || !inRange(e) || !fog.sees(e)) continue;
+    const fx = e.tx * TS, fy = e.ty * TS, w = e.w * TS, h = e.h * TS;
+    if (BLDS[e.type].race === 0) b.rect(fx - 2, fy - 2, w + 8, h + 8, '#00000040', 6);
+    else b.circle(fx + w / 2 + 3, fy + h / 2 + 3, Math.min(w, h) / 2 + 2, '#00000040');
+    if (o.sel.has(e.id)) b.rectOutline(fx - 3, fy - 3, w + 6, h + 6, '#7dff7d', 2.5, 4);
+    else if (o.hover === e.id) b.rectOutline(fx - 3, fy - 3, w + 6, h + 6, '#ffffff77', 1.5, 4);
+  }
+  // Unit shadows and selection rings.
+  for (const e of s.ents) {
+    if (!e.alive || e.kind !== K_UNIT || e.inside || !fog.sees(e)) continue;
+    const [x, y] = pos(e), d = UNITS[e.type], r = (d.radius / T) * TS;
+    const fx = (x / T) * TS, fy = (y / T) * TS;
+    if (fx < x0 * TS - 64 || fx > (x1 + 2) * TS || fy < y0 * TS - 64 || fy > (y1 + 2) * TS) continue;
+    b.circle(fx, fy, r * (d.air ? 0.8 : 1), d.air ? '#00000038' : '#00000050');
+    if (o.sel.has(e.id)) b.ring(fx, fy, r + 5, '#7dff7d', 2.5);
+    else if (o.hover === e.id) b.ring(fx, fy, r + 5, '#ffffff77', 1.5);
+  }
+  if (o.overlay) o.overlay(b, FLAT);
+  // Fog on the ground (upright things below are tinted or skipped themselves).
+  if (!fog.all) {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * s.W + x;
+        if (fog.vis[i]) continue;
+        b.rect(x * TS, y * TS, TS + 1.5, TS + 1.5, fog.explored[i] ? '#05080488' : '#020302');
       }
     }
   }
-  // Rock relief: lit top edges, shaded bottoms.
+  b.resetTransform();
+
+  // 2. Upright things, back to front by ground depth (tx + ty).
+  /** @type {{d: number, k: number, e?: any, x?: number, y?: number, dim?: boolean}[]} */
+  const items = [];
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
-      if (!s.rock[y * s.W + x]) continue;
-      const px = v.sx(x * T), py = v.sy(y * T);
-      if (y === 0 || !s.rock[(y - 1) * s.W + x]) b.rect(px, py, ts, ts * 0.22, ROCK_HI);
-      if (y === s.H - 1 || !s.rock[(y + 1) * s.W + x]) b.rect(px, py + ts * 0.8, ts, ts * 0.2, ROCK_LO);
-      if (hash2(x + 7, y) > 0.7) b.circle(px + ts * 0.5, py + ts * 0.5, ts * 0.18, ROCK_LO);
+      const i = y * s.W + x;
+      if (!s.rock[i] || (!fog.all && !fog.explored[i])) continue;
+      items.push({ d: x + y + 1, k: 0, x, y, dim: !fog.all && !fog.vis[i] });
     }
   }
-  const { fog } = o;
-  // Resources (visible once explored).
   for (const e of s.ents) {
-    if (!e.alive || (e.kind !== K_ORE && e.kind !== K_VENT)) continue;
-    if (e.tx > x1 + 1 || e.tx + e.w < x0 - 1 || e.ty > y1 + 1 || e.ty + e.h < y0 - 1) continue;
+    if (!e.alive || e.kind !== K_ORE || !inRange(e)) continue;
     if (!fog.all && !fog.exploredRect(e)) continue;
-    if (e.kind === K_ORE) drawOre(b, v, e);
-    else drawVent(b, v, e, o.time);
+    items.push({ d: e.tx + e.ty + 1, k: 1, e, dim: !fog.all && !fog.rectVisible(e.tx, e.ty, e.w, e.h) });
   }
-  // Remembered enemy buildings in the fog.
   for (const g of fog.ghosts.values()) {
-    if (fog.rectVisible(g.tx, g.ty, g.w, g.h)) continue;
-    drawBuilding(b, v, { ...g, x: (g.tx + g.w / 2) * T, y: (g.ty + g.h / 2) * T, hp: 1, prog: 0, prod: [] }, o, true);
+    if (fog.rectVisible(g.tx, g.ty, g.w, g.h) || !inRange(g)) continue;
+    items.push({ d: g.tx + g.ty + (g.w + g.h) / 2, k: 2, e: { ...g, x: (g.tx + g.w / 2) * T, y: (g.ty + g.h / 2) * T, hp: 1, prog: 0, prod: [] }, dim: true });
   }
-  // Buildings.
   for (const e of s.ents) {
-    if (!e.alive || e.kind !== K_BLD) continue;
-    if (e.tx > x1 + 1 || e.tx + e.w < x0 - 1 || e.ty > y1 + 1 || e.ty + e.h < y0 - 1) continue;
-    if (!fog.sees(e)) continue;
-    drawBuilding(b, v, e, o, false);
+    if (!e.alive || e.kind !== K_BLD || !inRange(e) || !fog.sees(e)) continue;
+    items.push({ d: e.tx + e.ty + (e.w + e.h) / 2, k: 2, e });
   }
-  // Ground units, then air units (with shadows).
-  for (const air of [false, true]) {
-    for (const e of s.ents) {
-      if (!e.alive || e.kind !== K_UNIT || e.inside || UNITS[e.type].air !== air) continue;
-      const x = lerp(e.px, e.x, o.alpha), y = lerp(e.py, e.y, o.alpha);
-      const px = v.sx(x), py = v.sy(y);
-      if (px < -60 || py < -60 || px > v.w + 60 || py > v.h + 60) continue;
-      if (!fog.sees(e)) continue;
-      drawUnit(b, v, e, px, py, o);
-    }
+  for (const e of s.ents) {
+    if (!e.alive || e.kind !== K_UNIT || e.inside || !fog.sees(e)) continue;
+    const [x, y] = pos(e);
+    const sx = v.px(x, y), sy = v.py(x, y);
+    if (sx < -80 || sy < -40 || sx > v.w + 80 || sy > v.h + 120) continue;
+    items.push({ d: (x + y) / T + (UNITS[e.type].air ? 1000 : 0), k: 3, e, x, y });
+  }
+  items.sort((a, c) => a.d - c.d || a.k - c.k);
+  for (const it of items) {
+    if (it.k === 0) drawRock(b, s, v, it.x, it.y, it.dim, fog);
+    else if (it.k === 1) drawOre(b, v, it.e, it.dim);
+    else if (it.k === 2) drawBuilding(b, v, it.e, o, !!it.dim);
+    else drawUnit(b, v, it.e, it.x, it.y, o);
+  }
+  b.resetTransform();
+}
+
+/** A cliff block: top face plus the south and east walls where they face open ground. */
+function drawRock(b, s, v, x, y, dimmed, fog) {
+  const rock = (xx, yy) => xx < 0 || yy < 0 || xx >= s.W || yy >= s.H || s.rock[yy * s.W + xx];
+  const c = (col) => (dimmed ? dim(col, 0.45) : col);
+  const fx = x * TS, fy = y * TS;
+  if (!rock(x, y + 1)) { v.wallY(b, fy + TS); b.rect(fx, 0, TS + 0.6, ROCK_H, c(ROCK_S)); b.rect(fx, 0, TS + 0.6, 2, c('#4a463f')); }
+  if (!rock(x + 1, y)) { v.wallX(b, fx + TS); b.rect(fy, 0, TS + 0.6, ROCK_H, c(ROCK_E)); b.rect(fy, 0, TS + 0.6, 2, c('#3b3833')); }
+  v.ground(b, ROCK_H);
+  const h = hash2(x, y);
+  b.rect(fx, fy, TS + 0.6, TS + 0.6, c(ROCK_TOP[(h * 2) | 0]));
+  if (!rock(x, y + 1)) b.rect(fx, fy + TS - 3, TS + 0.6, 3, c(ROCK_EDGE));
+  if (!rock(x + 1, y)) b.rect(fx + TS - 3, fy, 3, TS + 0.6, c(ROCK_EDGE));
+  if (h > 0.7) b.circle(fx + TS * (0.3 + h * 0.3), fy + TS * 0.5, 4, c('#7a736a'));
+  b.resetTransform();
+  void fog;
+}
+
+/** Ore: a cluster of upright crystals. */
+function drawOre(b, v, e, dimmed) {
+  b.resetTransform();
+  const z = v.zoom, cx = (e.tx + 0.5) * T, cy = (e.ty + 0.5) * T;
+  const sx = v.px(cx, cy), sy = v.py(cx, cy);
+  const f = Math.max(0.35, e.amount / 1500), h = hash2(e.tx, e.ty);
+  const c = (col) => (dimmed ? dim(col, 0.5) : col);
+  b.circle(sx, sy + 2 * z, 13 * z, '#00000040');
+  const shards = [[-9, 0.65, '#3aa6e0'], [8, 0.75, '#3aa6e0'], [0, 1, '#5fd3ff'], [-3, 0.5, '#7ee0ff']];
+  for (const [ox, k, col] of shards) {
+    const w = 7 * z * Math.max(0.6, f), hh = (14 + h * 8) * z * k * f + 4 * z;
+    const x = sx + ox * z * (0.6 + f * 0.4);
+    b.rect(x - w / 2, sy - hh, w, hh + 2 * z, c(col), w * 0.45);
+    b.rect(x - w / 2 + w * 0.2, sy - hh + 2 * z, w * 0.25, hh * 0.55, c('#d8f7ff'), w * 0.12);
   }
 }
 
-function drawOre(b, v, e) {
-  const ts = v.ts, px = v.sx(e.tx * T), py = v.sy(e.ty * T);
-  const f = Math.max(0.35, e.amount / 1500);
-  const h = hash2(e.tx, e.ty);
-  b.circle(px + ts / 2, py + ts * 0.62, ts * 0.42, '#00000040');
-  for (let k = 0; k < 3; k++) {
-    const cx = px + ts * (0.3 + 0.2 * k), cy = py + ts * (0.55 - (k === 1 ? 0.12 : 0));
-    const w = ts * 0.22 * f, hh = ts * (0.5 + h * 0.2) * f;
-    b.rect(cx - w / 2, cy - hh / 2, w, hh, k === 1 ? '#5fd3ff' : '#3aa6e0', w * 0.3);
-    b.rect(cx - w / 2 + w * 0.15, cy - hh / 2 + 2, w * 0.25, hh * 0.6, '#c9f4ff', w * 0.1);
-  }
-}
-
-function drawVent(b, v, e, time) {
-  const ts = v.ts, px = v.sx(e.tx * T), py = v.sy(e.ty * T);
-  b.rect(px + ts * 0.2, py + ts * 0.2, ts * 2.6, ts * 2.6, '#2b2330', ts * 0.8);
-  b.rect(px + ts * 0.5, py + ts * 0.5, ts * 2, ts * 2, '#3f2f49', ts * 0.6);
+/** Flux vent: a glowing crater on the ground (flat px). */
+function drawVent(b, e, time) {
+  const px = e.tx * TS, py = e.ty * TS;
+  b.rect(px + TS * 0.2, py + TS * 0.2, TS * 2.6, TS * 2.6, '#2b2330', TS * 1.1);
+  b.rect(px + TS * 0.5, py + TS * 0.5, TS * 2, TS * 2, '#3f2f49', TS * 0.9);
   if (e.amount > 0) {
     const pulse = 0.5 + 0.5 * Math.sin(time * 2 + e.id);
-    b.circle(px + ts * 1.5, py + ts * 1.5, ts * (0.55 + pulse * 0.1), '#b45cff');
-    b.circle(px + ts * 1.5, py + ts * 1.5, ts * 0.3, '#f0c8ff');
+    b.circle(px + TS * 1.5, py + TS * 1.5, TS * (0.55 + pulse * 0.1), '#b45cff');
+    b.circle(px + TS * 1.5, py + TS * 1.5, TS * 0.3, '#f0c8ff');
   }
 }
 
 const teamColor = (owner) => SLOT_COLORS[owner] || '#cccccc';
 
-/** Draw a building (or a remembered ghost). */
+/** Building heights (screen px at zoom 1) by role, per race. */
+const HEIGHTS = [
+  { [B_MAIN]: 48, [B_SUPPLY]: 22, [B_EXTRACT]: 18, [B_PROD]: 36, [B_TECH]: 42 },
+  { [B_MAIN]: 44, [B_SUPPLY]: 22, [B_EXTRACT]: 18, [B_PROD]: 32, [B_TECH]: 38 },
+];
+export const buildingHeight = (type) => HEIGHTS[BLDS[type].race][BLDS[type].role];
+
+/** Screen box of a building (footprint diamond plus its height), for picking. */
+export function buildingBox(v, e) {
+  const H = buildingHeight(e.type) * v.zoom;
+  const l = v.px(e.tx * T, (e.ty + e.h) * T), r = v.px((e.tx + e.w) * T, e.ty * T);
+  const top = v.py(e.tx * T, e.ty * T) - H, bot = v.py((e.tx + e.w) * T, (e.ty + e.h) * T);
+  return { x0: l, x1: r, y0: top, y1: bot };
+}
+
+/** Draw a building (or a remembered ghost) as an isometric block. */
 export function drawBuilding(b, v, e, o, ghost) {
   const d = BLDS[e.type];
-  const ts = v.ts, px = v.sx(e.tx * T), py = v.sy(e.ty * T), w = e.w * ts, h = e.h * ts;
-  const tc = teamColor(e.owner);
   const forge = d.race === 0;
-  const a = ghost ? '88' : 'ff';
-  const sel = o.sel.has(e.id);
-  if (!ghost) b.rect(px + 3, py + 5, w, h, '#00000055', forge ? 4 : w * 0.4);
-  if (!e.done && !ghost) {
-    // Under construction: scaffold / growing pod.
-    const f = e.prog / d.time;
-    if (forge) {
-      b.rectOutline(px + 2, py + 2, w - 4, h - 4, '#8a8f99', 2);
-      for (let k = 1; k < e.w; k++) b.line(px + k * ts, py + 2, px + k * ts, py + h - 2, '#6a6f79', 1);
-      b.rect(px + 4, py + h - 4 - (h - 8) * f, w - 8, (h - 8) * f, '#5b616d');
+  const tc = teamColor(e.owner);
+  const a = ghost ? '99' : 'ff';
+  const fx = e.tx * TS, fy = e.ty * TS, w = e.w * TS, h = e.h * TS;
+  const f = e.done ? 1 : Math.max(0.08, e.prog / d.time);
+  const H = buildingHeight(e.type) * (e.done ? 1 : 0.25 + 0.75 * f);
+  const c = (col) => (ghost ? dim(col, 0.55) : col);
+  if (forge) {
+    const wallS = c('#6d7480'), wallE = c('#4f555f'), trim = c('#a9b0bb'), stripe = c(tc);
+    if (!e.done && !ghost) {
+      // Scaffold: frame posts and a rising floor.
+      for (const [wall, len, fixed] of [['Y', w, fy + h], ['X', h, fx + w]]) {
+        if (wall === 'Y') v.wallY(b, fixed); else v.wallX(b, fixed);
+        const base = wall === 'Y' ? fx : fy;
+        b.rect(base, 0, len, H * f, wall === 'Y' ? wallS : wallE);
+        for (let k = 0; k <= len / TS; k++) b.rect(base + Math.min(len - 3, k * TS), 0, 3, H, '#8a8f99');
+        b.rect(base, H - 3, len, 3, '#8a8f99');
+      }
+      v.ground(b, H * f);
+      b.rect(fx + 4, fy + 4, w - 8, h - 8, '#5b616d');
     } else {
-      b.circle(px + w / 2, py + h / 2, Math.min(w, h) * (0.2 + 0.28 * f), '#6b4f7a');
-      b.circle(px + w / 2, py + h / 2, Math.min(w, h) * (0.12 + 0.2 * f), '#8d6aa0');
+      v.wallY(b, fy + h);
+      b.rect(fx, 0, w, H, wallS + a);
+      b.rect(fx, H - 4, w, 4, trim + a);
+      b.rect(fx, H * 0.38, w, 4, stripe + a);
+      if (d.role === B_PROD || d.role === B_MAIN) b.rect(fx + w * 0.35, 0, w * 0.3, H * 0.32, c('#2e3239') + a, 2);
+      for (let k = 1; k < e.w; k++) b.rect(fx + k * TS - 1, 0, 2, H - 4, c('#5d636d') + a);
+      v.wallX(b, fx + w);
+      b.rect(fy, 0, h, H, wallE + a);
+      b.rect(fy, H - 4, h, 4, c('#8b929c') + a);
+      b.rect(fy, H * 0.38, h, 4, c(dim(tc, 0.75)) + a);
+      for (let k = 0; k < e.h; k++) b.rect(fy + k * TS + TS * 0.3, H * 0.55, TS * 0.4, H * 0.18, c('#ffd98a') + a, 2);
+      v.ground(b, H);
+      drawForgeBuilding(b, d, fx, fy, w, h, TS, ghost ? dim(tc, 0.55) : tc, a, e, o);
     }
-    b.rect(px + 4, py + h - 6, (w - 8) * f, 3, '#ffd23f');
-  } else if (forge) drawForgeBuilding(b, d, px, py, w, h, ts, tc, a, e, o);
-  else drawBloomBuilding(b, d, px, py, w, h, ts, tc, a, e, o);
-  if (sel) b.rectOutline(px - 2, py - 2, w + 4, h + 4, '#7dff7d', 2, forge ? 4 : w * 0.3);
-  else if (o.hover === e.id) b.rectOutline(px - 2, py - 2, w + 4, h + 4, '#ffffff66', 1, forge ? 4 : w * 0.3);
-  if (!ghost && (sel || e.hp < d.hp)) hpBar(b, px + 4, py - 7, w - 8, e.hp / d.hp);
-  if (!ghost && e.prod && e.prod.length && e.owner === o.slot) b.rect(px + 4, py + h + 2, (w - 8) * (e.pprog / UNITS[e.prod[0]].time), 3, '#4aa3ff');
+  } else {
+    // Bloom: a dome built from stacked slices, the top art on its crown.
+    const r = Math.min(w, h) / 2, cx = fx + w / 2, cy = fy + h / 2;
+    const pulse = 1 + Math.sin((o.time || 0) * 1.5 + e.id) * 0.02;
+    const N = 10;
+    for (let k = 0; k <= N; k++) {
+      const t = k / N;
+      v.ground(b, H * t * (e.done || ghost ? 1 : f));
+      const rr = r * Math.sqrt(1 - t * t * 0.75) * 0.96 * pulse * (e.done || ghost ? 1 : 0.5 + 0.5 * f);
+      b.circle(cx, cy, rr, c(k < N / 2 ? '#3e2b47' : '#5a4166') + a);
+    }
+    const top = (e.done || ghost ? 1 : 0.5 + 0.5 * f) * 0.62 * pulse;
+    v.ground(b, H * (e.done || ghost ? 1 : f) + 1);
+    if (e.done || ghost) drawBloomBuilding(b, d, cx - (w * top) / 2, cy - (h * top) / 2, w * top, h * top, TS, ghost ? dim(tc, 0.55) : tc, a, e, o);
+    else { b.circle(cx, cy, r * top * 0.8, '#8d6aa0'); b.circle(cx, cy, r * top * 0.35, tc); }
+  }
+  b.resetTransform();
+  if (ghost) return;
+  // Bars above the roof.
+  const sx = v.px(e.x, e.y), top = v.py(e.tx * T, e.ty * T) - H * v.zoom;
+  const bw = Math.min(70, e.w * 16) * v.zoom;
+  const sel = o.sel.has(e.id);
+  if (sel || e.hp < d.hp) hpBar(b, sx - bw / 2, top - 10, bw, e.hp / d.hp);
+  if (!e.done) b.rect(sx - bw / 2, top - 4, bw * f, 3, '#ffd23f');
+  else if (e.prod && e.prod.length && e.owner === o.slot) b.rect(sx - bw / 2, top - 4, bw * (e.pprog / UNITS[e.prod[0]].time), 3, '#4aa3ff');
 }
 
 function drawForgeBuilding(b, d, px, py, w, h, ts, tc, a, e, o) {
@@ -297,94 +485,42 @@ export function hpBar(b, x, y, w, f) {
   b.rect(x + 1, y + 1, Math.max(0, (w - 2) * f), 2, f > 0.6 ? '#5ee05e' : f > 0.3 ? '#ffd23f' : '#ff4f4f');
 }
 
-/** Draw a unit at screen (px, py). */
-export function drawUnit(b, v, e, px, py, o) {
+/** Height of a unit's body centre above the ground (screen px at zoom 1). */
+export const unitLift = (type) => (UNITS[type].air ? 26 : 0);
+/** Screen-space facing for a world-space angle. */
+const screenDir = (ang) => { const c = Math.cos(ang), s = Math.sin(ang); return [c - s, (c + s) / 2]; };
+
+/** Animation column for a unit right now. */
+function unitFrame(e, t) {
   const d = UNITS[e.type];
-  const zs = v.ts / TS;
-  const r = (d.radius / T) * v.ts;
-  const ang = o.angles.get(e.id) ?? (e.owner === 0 ? 0.8 : -2.3);
-  const tc = teamColor(e.owner);
-  const sel = o.sel.has(e.id);
-  const lift = d.air ? 14 * zs : 0;
-  if (d.air) b.circle(px + 4 * zs, py + 6 * zs, r * 0.8, '#00000050');
-  else b.circle(px + 2 * zs, py + 3 * zs, r, '#00000045');
-  if (sel) b.ring(px, py, r + 4 * zs, '#7dff7d', 2);
-  else if (o.hover === e.id) b.ring(px, py, r + 4 * zs, '#ffffff66', 1);
-  drawUnitBody(b, e.type, px, py - lift, r, ang, tc, o.time + e.id, e.carry > 0 ? (e.carryFlux ? '#c47cff' : '#5fd3ff') : null);
-  if (sel || e.hp < d.hp) hpBar(b, px - r, py - lift - r - 8 * zs, r * 2, e.hp / d.hp);
+  const since = d.cd - e.cd;
+  if (e.shot >= 0 && e.cd > 0 && since < 10) return FRAMES.attack[since < 5 ? 0 : 1];
+  const moving = e.x !== e.px || e.y !== e.py;
+  if (moving || d.air) return FRAMES.walk[Math.floor(t * (d.air ? 10 : 8) + e.id) % 4];
+  return FRAMES.idle[Math.floor(t * 2 + e.id * 0.37) % 2];
 }
 
-/** The body of a unit type (also used for portraits). */
-export function drawUnitBody(b, type, px, py, r, ang, tc, t, carry = null) {
-  const d = UNITS[type];
-  const c = Math.cos(ang), s = Math.sin(ang);
-  const fx = (f, side = 0) => px + c * r * f - s * r * side;
-  const fy = (f, side = 0) => py + s * r * f + c * r * side;
-  if (d.race === 0) {
-    const metal = '#8c939f', dark = '#4d535d';
-    switch (d.role) {
-      case WORKER:
-        b.circle(px, py, r, dark); b.circle(px, py, r * 0.78, metal);
-        b.line(fx(0.2, 0.5), fy(0.2, 0.5), fx(1.15, 0.5), fy(1.15, 0.5), '#e8a33d', r * 0.3);
-        b.circle(px, py, r * 0.38, tc);
-        break;
-      case BASIC:
-        b.circle(px, py, r, dark); b.circle(px, py, r * 0.8, tc);
-        b.line(fx(0.1, 0.35), fy(0.1, 0.35), fx(1.35, 0.35), fy(1.35, 0.35), '#2b2f36', r * 0.28);
-        b.circle(fx(-0.1), fy(-0.1), r * 0.42, metal);
-        break;
-      case RAIDER:
-        b.line(fx(-1.1), fy(-1.1), fx(1.1), fy(1.1), dark, r * 1.1);
-        b.line(fx(-0.9), fy(-0.9), fx(0.9), fy(0.9), tc, r * 0.7);
-        b.circle(fx(0.15), fy(0.15), r * 0.35, metal);
-        b.line(fx(0.5, 0.45), fy(0.5, 0.45), fx(1.6, 0.45), fy(1.6, 0.45), '#9fe8ff', r * 0.16);
-        break;
-      case SIEGE:
-        b.rect(px - r, py - r, r * 2, r * 2, dark, r * 0.3);
-        b.rect(px - r * 0.75, py - r * 0.75, r * 1.5, r * 1.5, tc, r * 0.25);
-        b.line(fx(0), fy(0), fx(1.4), fy(1.4), '#2b2f36', r * 0.42);
-        b.circle(px, py, r * 0.4, metal);
-        break;
-      case FLYER:
-        b.line(fx(-0.2, -1.1), fy(-0.2, -1.1), fx(-0.2, 1.1), fy(-0.2, 1.1), dark, r * 0.5);
-        b.line(fx(-1), fy(-1), fx(1.1), fy(1.1), metal, r * 0.75);
-        b.circle(fx(0.3), fy(0.3), r * 0.4, tc);
-        for (const side of [-1, 1]) b.circle(fx(-0.2, side * 1.1), fy(-0.2, side * 1.1), r * (0.3 + 0.08 * Math.sin(t * 30)), '#ffffff55');
-        break;
-    }
-  } else {
-    const flesh = '#7c5a8a', dark = '#4c3556', light = '#a888b5';
-    const wob = 1 + Math.sin(t * 6) * 0.04;
-    switch (d.role) {
-      case WORKER:
-        b.circle(px, py, r * wob, dark); b.circle(px, py, r * 0.8 * wob, flesh);
-        b.circle(fx(0.45), fy(0.45), r * 0.35, light);
-        b.circle(fx(-0.3), fy(-0.3), r * 0.3, tc);
-        break;
-      case BASIC:
-        for (const side of [-0.7, 0.7]) b.line(fx(0.2, side), fy(0.2, side), fx(1.2, side * 0.6), fy(1.2, side * 0.6), '#d9c9a3', r * 0.18);
-        b.circle(px, py, r * wob, dark); b.circle(px, py, r * 0.78 * wob, tc);
-        b.circle(fx(0.35), fy(0.35), r * 0.34, light);
-        break;
-      case RAIDER:
-        b.circle(fx(-0.35), fy(-0.35), r * 0.75 * wob, '#5aa83c');
-        b.circle(px, py, r * 0.8, dark); b.circle(px, py, r * 0.62, tc);
-        b.circle(fx(0.6), fy(0.6), r * 0.3, light);
-        break;
-      case SIEGE:
-        b.circle(px, py, r * wob, dark); b.circle(px, py, r * 0.85 * wob, flesh);
-        for (const side of [-0.75, 0.75]) b.circle(fx(0.55, side), fy(0.55, side), r * 0.32, light);
-        b.circle(fx(-0.15), fy(-0.15), r * 0.45, tc);
-        break;
-      case FLYER:
-        b.circle(px, py, r * 1.05 * wob, '#7ed95733');
-        b.circle(px, py, r * 0.85 * wob, dark); b.circle(px, py, r * 0.65 * wob, flesh);
-        b.circle(px, py, r * 0.35, tc);
-        for (let k = 0; k < 4; k++) { const a2 = k * 1.57 + t; b.circle(px + Math.cos(a2) * r * 0.9, py + Math.sin(a2) * r * 0.9, r * 0.16, '#7ed957'); }
-        break;
-    }
+/** Draw a unit with its ground point at world (x, y). */
+export function drawUnit(b, v, e, x, y, o) {
+  b.resetTransform();
+  const d = UNITS[e.type], z = v.zoom;
+  const sx = v.px(x, y), sy = v.py(x, y) - unitLift(e.type) * z;
+  const ang = o.angles.get(e.id) ?? (e.owner % 2 === 0 ? 0.8 : -2.3);
+  const [dx, dy] = screenDir(ang);
+  drawSprite(b, e.type, teamColor(e.owner), sx, sy, SPRITE_SCALE * z, dx, dy, unitFrame(e, o.time));
+  if (e.carry > 0) {
+    const cx = sx + (dx < 0 ? 9 : -9) * z, cy = sy - 16 * z;
+    b.rect(cx - 3 * z, cy - 4 * z, 6 * z, 8 * z, e.carryFlux ? '#c47cff' : '#5fd3ff', 2 * z);
+    b.rect(cx - 2 * z, cy - 3 * z, 2 * z, 4 * z, '#ffffffaa', 1);
   }
-  if (carry) b.circle(fx(-0.75), fy(-0.75), r * 0.32, carry);
+  if (o.sel.has(e.id) || e.hp < d.hp) { const w = 24 * z; hpBar(b, sx - w / 2, sy - 40 * z, w, e.hp / d.hp); }
+}
+
+/** A unit portrait (HUD buttons and panels): idle sprite facing the viewer, about 2r across. */
+export function drawUnitBody(b, type, px, py, r, ang, tc, t) {
+  void ang;
+  const scale = Math.max(1, (r * 2.2) / 20);
+  drawSprite(b, type, tc, px, py + 9 * scale, scale, 1, 1, FRAMES.idle[Math.floor(t * 2) % 2]);
 }
 
 // --- effects ---------------------------------------------------------------------------------
@@ -397,42 +533,44 @@ export class FX {
     if (!a) return;
     const d = UNITS[a.type];
     const kind = d.role === SIEGE && d.race === 0 ? 'shell' : d.race === 1 && d.role === RAIDER ? 'spit' : d.range > 200 ? 'tracer' : d.role === FLYER && d.race === 1 ? 'bomb' : 'melee';
-    this.list.push({ kind, ax: a.x, ay: a.y - (d.air ? 14 * T / TS : 0), tx: ev.x, ty: ev.y, t: 0, life: kind === 'shell' ? 0.7 : kind === 'spit' ? 0.35 : 0.12, splash: d.splash, race: d.race });
-    void t;
+    const lift = unitLift(a.type) + 14, tlift = t && t.kind === K_UNIT ? unitLift(t.type) + 10 : 12;
+    this.list.push({ kind, ax: a.x, ay: a.y, tx: ev.x, ty: ev.y, lift, tlift, t: 0, life: kind === 'shell' ? 0.7 : kind === 'spit' ? 0.35 : 0.12, splash: d.splash, race: d.race });
   }
   death(ev) {
     const big = ev.kind === K_BLD;
-    this.list.push({ kind: 'boom', tx: ev.x, ty: ev.y, t: 0, life: big ? 1.0 : 0.5, big });
+    this.list.push({ kind: 'boom', tx: ev.x, ty: ev.y, t: 0, life: big ? 1.0 : 0.5, big, lift: 0, tlift: big ? 20 : 8 });
   }
   update(dt) { for (const f of this.list) f.t += dt; this.list = this.list.filter((f) => f.t < f.life); }
   draw(b, v, fog) {
+    const z = v.zoom;
     for (const f of this.list) {
       const k = f.t / f.life;
       if (!fog.all && !fog.vis[((f.ty / T) | 0) * fog.W + ((f.tx / T) | 0)]) continue;
-      const zs = v.ts / TS;
+      const tx = v.px(f.tx, f.ty), ty = v.py(f.tx, f.ty);
+      const ax = f.ax !== undefined ? v.px(f.ax, f.ay) : tx, ay = f.ax !== undefined ? v.py(f.ax, f.ay) : ty;
       switch (f.kind) {
-        case 'tracer': b.line(v.sx(f.ax), v.sy(f.ay), v.sx(f.tx), v.sy(f.ty), '#fff2a8', 1.5 * zs); b.circle(v.sx(f.tx), v.sy(f.ty), 3 * zs, '#ffd23f'); break;
-        case 'melee': b.ring(v.sx(f.tx), v.sy(f.ty), (4 + 8 * k) * zs, '#ffffffaa', 2); break;
+        case 'tracer': b.line(ax, ay - f.lift * z, tx, ty - f.tlift * z, '#fff2a8', 1.5 * z); b.circle(tx, ty - f.tlift * z, 3 * z, '#ffd23f'); break;
+        case 'melee': b.ring(tx, ty - f.tlift * z, (4 + 8 * k) * z, '#ffffffaa', 2); break;
         case 'spit': {
-          const x = lerp(f.ax, f.tx, k), y = lerp(f.ay, f.ty, k);
-          b.circle(v.sx(x), v.sy(y) - Math.sin(k * Math.PI) * 12 * zs, 4 * zs, '#9cff57');
+          const x = lerp(ax, tx, k), y = lerp(ay - f.lift * z, ty - f.tlift * z, k);
+          b.circle(x, y - Math.sin(k * Math.PI) * 14 * z, 4 * z, '#9cff57');
           break;
         }
         case 'shell': {
           if (k < 0.75) {
-            const kk = k / 0.75, x = lerp(f.ax, f.tx, kk), y = lerp(f.ay, f.ty, kk);
-            b.circle(v.sx(x), v.sy(y) - Math.sin(kk * Math.PI) * 40 * zs, 4 * zs, '#2b2f36');
+            const kk = k / 0.75;
+            b.circle(lerp(ax, tx, kk), lerp(ay - f.lift * z, ty, kk) - Math.sin(kk * Math.PI) * 50 * z, 4 * z, '#2b2f36');
           } else {
-            const kk = (k - 0.75) / 0.25;
-            b.circle(v.sx(f.tx), v.sy(f.ty), (f.splash / T) * v.ts * (0.5 + kk * 0.6), [1.000, 0.667, 0.235, 0.6 * (1 - kk)]);
+            const kk = (k - 0.75) / 0.25, r = (f.splash / T) * TS * z * (0.5 + kk * 0.6);
+            v.ground(b); b.circle((f.tx / T) * TS, (f.ty / T) * TS, r / z, [1.000, 0.667, 0.235, 0.6 * (1 - kk)]); b.resetTransform();
           }
           break;
         }
-        case 'bomb': b.circle(v.sx(f.tx), v.sy(f.ty), (f.splash / T) * v.ts * (0.4 + k * 0.6), [0.494, 0.851, 0.341, 0.6 * (1 - k)]); break;
+        case 'bomb': v.ground(b); b.circle((f.tx / T) * TS, (f.ty / T) * TS, (f.splash / T) * TS * (0.4 + k * 0.6), [0.494, 0.851, 0.341, 0.6 * (1 - k)]); b.resetTransform(); break;
         case 'boom': {
-          const r = (f.big ? 50 : 16) * zs * (0.4 + k);
-          b.circle(v.sx(f.tx), v.sy(f.ty), r, [1.000, 0.549, 0.196, 0.7 * (1 - k)]);
-          b.ring(v.sx(f.tx), v.sy(f.ty), r * 1.2, [1.000, 0.902, 0.627, 0.8 * (1 - k)], 2);
+          const r = (f.big ? 50 : 16) * z * (0.4 + k), y = ty - f.tlift * z;
+          b.circle(tx, y, r, [1.000, 0.549, 0.196, 0.7 * (1 - k)]);
+          b.ring(tx, y, r * 1.2, [1.000, 0.902, 0.627, 0.8 * (1 - k)], 2);
           break;
         }
       }
@@ -440,23 +578,9 @@ export class FX {
   }
 }
 
-// --- fog overlay + minimap ---------------------------------------------------------------------
+// --- minimap ---------------------------------------------------------------------------------------
 
-export function drawFog(b, s, v, fog) {
-  if (fog.all) return;
-  const ts = v.ts;
-  const x0 = Math.max(0, Math.floor(v.wx(0) / T)), y0 = Math.max(0, Math.floor(v.wy(0) / T));
-  const x1 = Math.min(s.W - 1, Math.floor(v.wx(v.w) / T)), y1 = Math.min(s.H - 1, Math.floor(v.wy(v.h) / T));
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const i = y * s.W + x;
-      if (fog.vis[i]) continue;
-      b.rect(v.sx(x * T), v.sy(y * T), ts + 0.5, ts + 0.5, fog.explored[i] ? '#05080480' : '#020302f2');
-    }
-  }
-}
-
-/** Minimap: terrain, resources, units (fogged), camera box. Returns its rect. */
+/** Minimap: terrain, resources, units (fogged), camera outline. Returns its rect. */
 export class Minimap {
   constructor(gl, Texture) {
     this.canvas = document.createElement('canvas');
@@ -476,7 +600,7 @@ export class Minimap {
     const put = (i, r, gg, bb) => { px[i * 4] = r; px[i * 4 + 1] = gg; px[i * 4 + 2] = bb; px[i * 4 + 3] = 255; };
     for (let i = 0; i < W * H; i++) {
       if (!fog.explored[i]) { put(i, 6, 8, 6); continue; }
-      if (s.rock[i]) put(i, 92, 88, 82); else put(i, 72, 92, 56);
+      if (s.rock[i]) put(i, 120, 114, 104); else put(i, 82, 112, 60);
     }
     for (const e of s.ents) {
       if (!e.alive) continue;
@@ -502,17 +626,19 @@ export class Minimap {
     else this.tex.update(c);
   }
 
-  draw(b, s, v, x, y, size, pings, time) {
+  /** Draw at (x, y) size×size; the camera shows as the ground quad the screen covers. */
+  draw(b, s, v, x, y, size, pings, time, bottomPad = 0) {
     b.rect(x - 3, y - 3, size + 6, size + 6, '#1a1f17');
     if (this.tex) b.image(this.tex, x, y, size, size);
-    const k = size / s.W;
-    const cx = x + (v.x / TS) * k, cy = y + (v.y / TS) * k;
-    const cw = (v.w / v.zoom / TS) * k, ch = (v.h / v.zoom / TS) * k;
-    b.rectOutline(Math.max(x, cx), Math.max(y, cy), Math.min(cw, size), Math.min(ch, size), '#ffffffcc', 1);
+    const k = size / (s.W * T), kh = size / (s.H * T);
+    const pts = [[0, 0], [v.w, 0], [v.w, v.h - bottomPad], [0, v.h - bottomPad]].map(([sx, sy]) => [x + v.wx(sx, sy) * k, y + v.wy(sx, sy) * kh]);
+    b.pushClip(x, y, size, size);
+    for (let i = 0; i < 4; i++) { const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % 4]; b.line(ax, ay, bx, by, '#ffffffcc', 1); }
+    b.popClip();
     for (const p of pings) {
       const a = 1 - (time - p.t) / 3;
       if (a <= 0) continue;
-      b.ring(x + (p.x / T) * k, y + (p.y / T) * k, 4 + (1 - a) * 14, [1.000, 0.314, 0.235, a], 2);
+      b.ring(x + p.x * k, y + p.y * kh, 4 + (1 - a) * 14, [1.000, 0.314, 0.235, a], 2);
     }
   }
 }

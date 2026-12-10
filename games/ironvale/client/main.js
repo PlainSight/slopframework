@@ -9,7 +9,7 @@ import { ironvaleSim, K_UNIT, K_BLD, K_ORE, K_VENT, O_IDLE, O_CONSTRUCT, canPlac
 import { encode } from './cmd.js';
 import { T, UNITS, BLDS, RACES, SLOT_COLORS, TICK_RATE, TICKS_PER_TURN, WORKER, B_EXTRACT, buildList } from './defs.js';
 import { CPU } from './ai.js';
-import { TS, View, Fog, FX, Minimap, drawWorld, drawFog, drawUnitBody, hpBar } from './render.js';
+import { View, Fog, FX, Minimap, drawWorld, drawUnitBody, hpBar, initSprites, buildingBox, unitLift } from './render.js';
 
 const theme = createTheme(defaultTheme, {
   font: '"Segoe UI", system-ui, sans-serif',
@@ -25,6 +25,7 @@ const id = identity();
 const client = new GameClient({ game: 'ironvale' });
 const account = new AccountWidget(id);
 const BAR = 168; // HUD bar height
+initSprites(gl, Texture);
 
 // --- app state ------------------------------------------------------------------------
 
@@ -136,7 +137,7 @@ function newGame(kind, sess, slot, names) {
   // Start the camera on our base (observers: player 1's).
   const home = s.ents.find((e) => e.kind === K_BLD && e.owner === Math.max(0, slot));
   g.view.w = app.width; g.view.h = app.height;
-  if (home) g.view.centerOn(home.x, home.y + 3 * T);
+  if (home) g.view.centerOn(home.x, home.y, BAR);
   return g;
 }
 
@@ -242,7 +243,7 @@ function pushMsg(text, color = '#ffffff') {
   if (G.msgs.length > 4) G.msgs.shift();
 }
 
-const onScreen = (g, x, y) => { const v = g.view, px = v.sx(x), py = v.sy(y); return px > -20 && py > -20 && px < v.w + 20 && py < v.h - BAR + 20; };
+const onScreen = (g, x, y) => { const v = g.view, px = v.px(x, y), py = v.py(x, y); return px > -20 && py > -20 && px < v.w + 20 && py < v.h - BAR + 20; };
 
 // --- helpers ------------------------------------------------------------------------------------
 
@@ -267,22 +268,33 @@ function selected(g) {
 const myUnits = (g) => selected(g).filter((e) => e.kind === K_UNIT && isMine(g, e));
 const myBlds = (g) => selected(g).filter((e) => e.kind === K_BLD && isMine(g, e));
 
-/** Entity under the screen point (units first), or null. */
+/** Entity under the screen point (units first, by their sprite), or null. */
 function pick(g, px, py) {
-  const s = g.sess.state, v = g.view, a = g.sess.alpha;
+  const s = g.sess.state, v = g.view, a = g.sess.alpha, z = v.zoom;
   let best = null, bd = Infinity;
   for (const e of s.ents) {
     if (!e.alive || e.kind !== K_UNIT || e.inside || !g.fog.sees(e)) continue;
-    const ex = v.sx(e.px + (e.x - e.px) * a), ey = v.sy(e.py + (e.y - e.py) * a) - (UNITS[e.type].air ? 14 * v.zoom : 0);
-    const r = (UNITS[e.type].radius / T) * v.ts + 5;
-    const d = Math.hypot(ex - px, ey - py);
+    const x = e.px + (e.x - e.px) * a, y = e.py + (e.y - e.py) * a;
+    // Sprite body: centred about 14 px above the feet.
+    const ex = v.px(x, y), ey = v.py(x, y) - (unitLift(e.type) + 14) * z;
+    const r = Math.max(14, (UNITS[e.type].radius / T) * 40) * z;
+    const d = Math.hypot((ex - px) * 1.1, ey - py);
     if (d < r && d < bd) { bd = d; best = e; }
   }
   if (best) return best;
-  const wx = v.wx(px) / T, wy = v.wy(py) / T;
+  // Buildings: their screen block (front ones first); then resources on the ground.
+  let bb = null, bdep = -Infinity;
   for (const e of s.ents) {
-    if (!e.alive || (e.kind !== K_BLD && e.kind !== K_ORE && e.kind !== K_VENT)) continue;
-    if (wx >= e.tx && wx < e.tx + e.w && wy >= e.ty && wy < e.ty + e.h && g.fog.sees(e)) return e;
+    if (!e.alive || e.kind !== K_BLD || !g.fog.sees(e)) continue;
+    const r = buildingBox(v, e);
+    if (px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1 && e.tx + e.ty > bdep) { bdep = e.tx + e.ty; bb = e; }
+  }
+  if (bb) return bb;
+  const wx = v.wx(px, py) / T, wy = v.wy(px, py) / T;
+  for (const e of s.ents) {
+    if (!e.alive || (e.kind !== K_ORE && e.kind !== K_VENT)) continue;
+    const m = e.kind === K_ORE ? 0.4 : 0;
+    if (wx >= e.tx - m && wx < e.tx + e.w + m && wy >= e.ty - m && wy < e.ty + e.h + m && g.fog.sees(e)) return e;
   }
   return null;
 }
@@ -296,14 +308,14 @@ function send(g, data) {
 function centerOnSelection(g) {
   const sel = selected(g);
   if (!sel.length) return;
-  g.view.centerOn(sel.reduce((n, e) => n + e.x, 0) / sel.length, sel.reduce((n, e) => n + e.y, 0) / sel.length + 2 * T);
+  g.view.centerOn(sel.reduce((n, e) => n + e.x, 0) / sel.length, sel.reduce((n, e) => n + e.y, 0) / sel.length, BAR);
 }
 
 // --- commands ---------------------------------------------------------------------------------------
 
 function smartCommand(g, px, py, queue) {
   const s = g.sess.state;
-  const wx = Math.round(g.view.wx(px)), wy = Math.round(g.view.wy(py));
+  const wx = Math.round(g.view.wx(px, py)), wy = Math.round(g.view.wy(px, py));
   if (wx < 0 || wy < 0 || wx >= s.W * T || wy >= s.H * T) return;
   const units = myUnits(g), blds = myBlds(g);
   const t = pick(g, px, py);
@@ -341,7 +353,7 @@ function smartCommand(g, px, py, queue) {
 function setRally(g, px, py) {
   const blds = myBlds(g).filter((b) => BLDS[b.type].trains.length);
   if (!blds.length) return;
-  const wx = Math.round(g.view.wx(px)), wy = Math.round(g.view.wy(py));
+  const wx = Math.round(g.view.wx(px, py)), wy = Math.round(g.view.wy(px, py));
   const t = pick(g, px, py);
   const target = t && (t.kind === K_ORE || (t.kind === K_BLD && isMine(g, t) && BLDS[t.type].role === B_EXTRACT)) ? t.id : -1;
   send(g, encode.rally(blds.map((b) => b.id), wx, wy, target));
@@ -354,15 +366,15 @@ function attackAt(g, px, py, queue) {
   const t = pick(g, px, py);
   const ids = units.map((u) => u.id);
   if (t && isEnemy(g, t)) send(g, encode.attack(ids, t.id, queue));
-  else send(g, encode.amove(ids, Math.round(g.view.wx(px)), Math.round(g.view.wy(py)), queue));
-  g.markers.push({ x: g.view.wx(px), y: g.view.wy(py), t: app.time, c: '#ff4f4f' });
+  else send(g, encode.amove(ids, Math.round(g.view.wx(px, py)), Math.round(g.view.wy(px, py)), queue));
+  g.markers.push({ x: g.view.wx(px, py), y: g.view.wy(px, py), t: app.time, c: '#ff4f4f' });
 }
 
 /** Tile origin for placing building type b with the cursor at (px, py). */
 function placeTile(g, b, px, py) {
   const d = BLDS[b];
   const s = g.sess.state;
-  let tx = Math.round(g.view.wx(px) / T - d.w / 2), ty = Math.round(g.view.wy(py) / T - d.h / 2);
+  let tx = Math.round(g.view.wx(px, py) / T - d.w / 2), ty = Math.round(g.view.wy(px, py) / T - d.h / 2);
   if (d.role === B_EXTRACT) {
     // Snap to the nearest vent.
     let best = null, bd = Infinity;
@@ -474,14 +486,12 @@ function gameInput(g, dt, hud) {
     else { v.x = g.pan.vx - (p.x - g.pan.x) / v.zoom; v.y = g.pan.vy - (p.y - g.pan.y) / v.zoom; }
   }
   if (p.wheel && p.y < v.h - BAR) {
-    const wx = v.wx(p.x), wy = v.wy(p.y);
-    v.zoom = Math.max(0.5, Math.min(2, v.zoom * (p.wheel > 0 ? 0.9 : 1.1)));
-    v.x = (wx / T) * TS - p.x / v.zoom; v.y = (wy / T) * TS - p.y / v.zoom;
+    v.zoomAt(p.x, p.y, Math.max(0.5, Math.min(2.5, v.zoom * (p.wheel > 0 ? 0.9 : 1.1))));
   }
   v.clamp(s.W, s.H, BAR);
   if (input.pressed('Space')) {
     const home = s.ents.find((e) => e.alive && e.kind === K_BLD && e.owner === Math.max(0, g.slot) && BLDS[e.type].role === 0) || s.ents.find((e) => e.alive && e.kind === K_BLD && e.owner === Math.max(0, g.slot));
-    if (home) v.centerOn(home.x, home.y + 3 * T);
+    if (home) v.centerOn(home.x, home.y, BAR);
   }
   if ((g.slot < 0 || g.out) && input.pressed('Tab')) g.vision = g.vision >= s.players.length - 1 ? -1 : g.vision + 1;
 
@@ -523,7 +533,7 @@ function gameInput(g, dt, hud) {
   if (input.pressed('Mouse0')) {
     if (g.mode === 'build') { if (placeBuilding(g, p.x, p.y, shift) && !shift) { g.mode = null; g.buildMenu = false; } return; }
     if (g.mode === 'attack') { attackAt(g, p.x, p.y, shift); if (!shift) g.mode = null; return; }
-    if (g.mode === 'move') { const u = myUnits(g); if (u.length) send(g, encode.move(u.map((x) => x.id), Math.round(v.wx(p.x)), Math.round(v.wy(p.y)), shift)); g.markers.push({ x: v.wx(p.x), y: v.wy(p.y), t: app.time, c: '#7dff7d' }); if (!shift) g.mode = null; return; }
+    if (g.mode === 'move') { const u = myUnits(g); if (u.length) send(g, encode.move(u.map((x) => x.id), Math.round(v.wx(p.x, p.y)), Math.round(v.wy(p.x, p.y)), shift)); g.markers.push({ x: v.wx(p.x, p.y), y: v.wy(p.x, p.y), t: app.time, c: '#7dff7d' }); if (!shift) g.mode = null; return; }
     if (g.mode === 'gather') { smartCommand(g, p.x, p.y, shift); g.mode = null; return; }
     if (g.mode === 'rally') { setRally(g, p.x, p.y); g.mode = null; return; }
     g.drag = { x: p.x, y: p.y };
@@ -554,7 +564,8 @@ function boxSelect(g, x0, y0, x1, y1, add) {
   for (const e of s.ents) {
     if (!e.alive || e.kind !== K_UNIT || e.inside || !g.fog.sees(e)) continue;
     if (g.slot >= 0 && e.owner !== g.slot) continue;
-    const px = v.sx(e.px + (e.x - e.px) * a), py = v.sy(e.py + (e.y - e.py) * a);
+    const x = e.px + (e.x - e.px) * a, y = e.py + (e.y - e.py) * a;
+    const px = v.px(x, y), py = v.py(x, y) - (unitLift(e.type) + 8) * v.zoom;
     if (px >= x0 && px <= x1 && py >= y0 && py <= y1) hits.push(e.id);
   }
   if (!hits.length) return;
@@ -625,10 +636,10 @@ function drawHUD(g, width, height) {
   // Minimap.
   const mm = BAR - 20, mx = 10, my = y0 + 10;
   if (app.frameCount - g.minimapAt > 8) { g.minimapAt = app.frameCount; g.minimap.refresh(s, g.fog); }
-  g.minimap.draw(b, s, g.view, mx, my, mm, g.pings, app.time);
+  g.minimap.draw(b, s, g.view, mx, my, mm, g.pings, app.time, BAR);
   const inMini = p.x >= mx && p.x < mx + mm && p.y >= my && p.y < my + mm;
   if (inMini && (input.isDown('Mouse0') && !g.drag)) {
-    g.view.centerOn(((p.x - mx) / mm) * s.W * T, ((p.y - my) / mm) * s.H * T);
+    g.view.centerOn(((p.x - mx) / mm) * s.W * T, ((p.y - my) / mm) * s.H * T, BAR);
   }
   if (inMini && input.pressed('Mouse2') && g.slot >= 0 && !g.out) {
     const wx = Math.round(((p.x - mx) / mm) * s.W * T), wy = Math.round(((p.y - my) / mm) * s.H * T);
@@ -773,20 +784,21 @@ function gameFrame(g, width, height, dt, interactive) {
   }
   g.fx.update(dt);
   const b = app.batch;
-  const o = { fog: g.fog, slot: g.slot, alpha: g.sess.alpha, sel: g.sel, angles: g.angles, time: app.time, hover: g.hover };
+  g.markers = g.markers.filter((m) => app.time - m.t < 0.5);
+  // Ground marks (flat px under the iso transform): rally lines, order lines, command markers.
+  const overlay = (b, F) => {
+    for (const e of selected(g)) {
+      if (e.kind === K_BLD && e.rally && isMine(g, e)) {
+        b.line(F.sx(e.x), F.sy(e.y), F.sx(e.rally.x), F.sy(e.rally.y), '#ffd23f99', 2.5);
+        b.ring(F.sx(e.rally.x), F.sy(e.rally.y), 7, '#ffd23f', 3);
+      }
+      if (e.kind === K_UNIT && isMine(g, e) && (e.order.x !== undefined)) b.line(F.sx(e.x), F.sy(e.y), F.sx(e.order.x), F.sy(e.order.y), e.order.t === 2 ? '#ff4f4f55' : '#7dff7d44', 2);
+    }
+    for (const m of g.markers) { const k = (app.time - m.t) / 0.5; b.ring(F.sx(m.x), F.sy(m.y), 18 * (1 - k) + 4, m.c, 3); }
+  };
+  const o = { fog: g.fog, slot: g.slot, alpha: g.sess.alpha, sel: g.sel, angles: g.angles, time: app.time, hover: g.hover, overlay };
   drawWorld(b, s, g.view, o);
   g.fx.draw(b, g.view, g.fog);
-  // Rally lines and command markers.
-  for (const e of selected(g)) {
-    if (e.kind === K_BLD && e.rally && isMine(g, e)) {
-      b.line(g.view.sx(e.x), g.view.sy(e.y), g.view.sx(e.rally.x), g.view.sy(e.rally.y), '#ffd23f88', 1.5);
-      b.ring(g.view.sx(e.rally.x), g.view.sy(e.rally.y), 5, '#ffd23f', 2);
-    }
-    if (e.kind === K_UNIT && isMine(g, e) && (e.order.x !== undefined)) b.line(g.view.sx(e.x), g.view.sy(e.y), g.view.sx(e.order.x), g.view.sy(e.order.y), e.order.t === 2 ? '#ff4f4f44' : '#7dff7d33', 1);
-  }
-  g.markers = g.markers.filter((m) => app.time - m.t < 0.5);
-  for (const m of g.markers) { const k = (app.time - m.t) / 0.5; b.ring(g.view.sx(m.x), g.view.sy(m.y), 12 * (1 - k) + 3, m.c, 2); }
-  drawFog(b, s, g.view, g.fog);
   if (!interactive) return;
   // Placement ghost.
   const p = input.pointer;
@@ -794,8 +806,11 @@ function gameFrame(g, width, height, dt, interactive) {
     const d = BLDS[g.buildType];
     const [tx, ty] = placeTile(g, g.buildType, p.x, p.y);
     const ok = !placementError(g, g.buildType, tx, ty);
-    b.rect(g.view.sx(tx * T), g.view.sy(ty * T), d.w * g.view.ts, d.h * g.view.ts, ok ? '#7dff7d44' : '#ff4f4f55', 3);
-    b.rectOutline(g.view.sx(tx * T), g.view.sy(ty * T), d.w * g.view.ts, d.h * g.view.ts, ok ? '#7dff7d' : '#ff4f4f', 2, 3);
+    const F = 32;
+    g.view.ground(b);
+    b.rect(tx * F, ty * F, d.w * F, d.h * F, ok ? '#7dff7d44' : '#ff4f4f55', 3);
+    b.rectOutline(tx * F, ty * F, d.w * F, d.h * F, ok ? '#7dff7d' : '#ff4f4f', 2.5, 3);
+    b.resetTransform();
   }
   if (g.drag) {
     const x0 = Math.min(g.drag.x, p.x), y0 = Math.min(g.drag.y, p.y);
@@ -1110,8 +1125,9 @@ function attractFrame(width, height, dt) {
   for (const e of s.ents) if (e.alive && e.kind === K_UNIT && UNITS[e.type].role !== WORKER) { x += e.x; y += e.y; n++; }
   if (!n) { const hq = s.ents.find((e) => e.alive && e.kind === K_BLD); if (hq) { x = hq.x; y = hq.y; n = 1; } }
   if (n) {
-    const v = g.view, tx = (x / n / T) * TS - width / 2 / v.zoom, ty = (y / n / T) * TS - height / 2 / v.zoom;
-    v.x += (tx - v.x) * Math.min(1, dt * 0.4); v.y += (ty - v.y) * Math.min(1, dt * 0.4);
+    const v = g.view, ox = v.x, oy = v.y;
+    v.centerOn(x / n, y / n);
+    v.x = ox + (v.x - ox) * Math.min(1, dt * 0.4); v.y = oy + (v.y - oy) * Math.min(1, dt * 0.4);
   }
   g.view.clamp(s.W, s.H, 0);
   gameFrame(g, width, height, dt, false);
@@ -1121,7 +1137,7 @@ function attractFrame(width, height, dt) {
 // --- frame ------------------------------------------------------------------------------------------
 
 /** @type {any} */ (window).__ironvale = {
-  client, get G() { return G; }, get screen() { return screen; }, startCPU, skirmish,
+  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, startCPU, skirmish,
   encode, UNITS, BLDS, K_UNIT, K_BLD, K_ORE,
 };
 
