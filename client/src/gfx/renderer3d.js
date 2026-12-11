@@ -70,7 +70,7 @@ void main() {
 
 /**
  * @typedef {{positions: ArrayLike<number>, normals?: ArrayLike<number>, colors?: ArrayLike<number>,
- *   uvs?: ArrayLike<number>, indices?: ArrayLike<number>}} MeshData
+ *   uvs?: ArrayLike<number>, indices?: ArrayLike<number>, dynamic?: boolean}} MeshData
  * @typedef {{color?: import('./color.js').ColorLike, emissive?: number, texture?: import('./gl.js').Texture,
  *   unlit?: boolean, transparent?: boolean, cull?: boolean, depthWrite?: boolean, additive?: boolean}} Material
  */
@@ -83,12 +83,15 @@ export class Mesh {
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const n = d.positions.length / 3;
+    /** @type {Record<number, WebGLBuffer>} vertex buffers by attribute location */
+    this.buffers = {};
     const buf = (loc, data, size) => {
       const b = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), d.dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      this.buffers[loc] = b;
       return b;
     };
     buf(0, d.positions, 3);
@@ -108,6 +111,18 @@ export class Mesh {
     this.instanceBuffer = null;
     this.instanceCount = 0;
     gl.bindVertexArray(null);
+  }
+
+  /**
+   * Replace vertex colours (4 floats per vertex), e.g. for a fog-of-war layer.
+   * The mesh must have been created with colors (and ideally dynamic: true).
+   * @param {Float32Array} colors
+   */
+  updateColors(colors) {
+    const gl = this.gl;
+    if (!this.buffers[2]) throw new Error('mesh has no colour buffer');
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[2]);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, colors);
   }
 
   /**
@@ -191,7 +206,11 @@ export class Mesh {
   }
 }
 
-/** Perspective camera. Call update(aspect) before rendering. */
+/**
+ * Perspective camera, or orthographic when ortho > 0 (ortho = half the view
+ * height in world units; handy for isometric views). Call update(aspect)
+ * before rendering.
+ */
 export class Camera {
   constructor() {
     this.position = vec3.create(0, 2, 6);
@@ -200,6 +219,8 @@ export class Camera {
     this.fov = 60 * Math.PI / 180;
     this.near = 0.1;
     this.far = 500;
+    /** Orthographic half-height in world units; 0 = perspective. */
+    this.ortho = 0;
     this.view = mat4.create();
     this.proj = mat4.create();
     this.viewProj = mat4.create();
@@ -207,9 +228,42 @@ export class Camera {
   /** @param {number} aspect */
   update(aspect) {
     mat4.lookAt(this.view, this.position, this.target, this.up);
-    mat4.perspective(this.proj, this.fov, aspect, this.near, this.far);
+    if (this.ortho > 0) {
+      const h = this.ortho, w = h * aspect;
+      mat4.ortho(this.proj, -w, w, -h, h, this.near, this.far);
+    } else mat4.perspective(this.proj, this.fov, aspect, this.near, this.far);
     mat4.multiply(this.viewProj, this.proj, this.view);
     return this;
+  }
+
+  /**
+   * World-space ray through a point in normalized device coordinates
+   * (x, y in -1..1, y up). Call after update().
+   * @returns {{origin: number[], dir: number[]}}
+   */
+  ray(nx, ny) {
+    const inv = mat4.invert(new Float32Array(16), this.viewProj);
+    const un = (z) => {
+      const x = inv[0] * nx + inv[4] * ny + inv[8] * z + inv[12];
+      const y = inv[1] * nx + inv[5] * ny + inv[9] * z + inv[13];
+      const zz = inv[2] * nx + inv[6] * ny + inv[10] * z + inv[14];
+      const w = inv[3] * nx + inv[7] * ny + inv[11] * z + inv[15];
+      return [x / w, y / w, zz / w];
+    };
+    const a = un(-1), b = un(1);
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const l = Math.hypot(d[0], d[1], d[2]) || 1;
+    return { origin: a, dir: [d[0] / l, d[1] / l, d[2] / l] };
+  }
+
+  /**
+   * Project a world point to normalized device coordinates [x, y, depth].
+   * Call after update().
+   */
+  project(x, y, z) {
+    const m = this.viewProj;
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w, (m[2] * x + m[6] * y + m[10] * z + m[14]) / w];
   }
 }
 

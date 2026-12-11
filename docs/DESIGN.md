@@ -55,7 +55,7 @@ server/            Go game-server library
   game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
   rating/          Glicko-2 ratings and leaderboards
 identity/          identity service (package) — cmd/identity is the binary
-games/<name>/      blockfall, brawlbit, kartwheel, ironvale
+games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
@@ -340,6 +340,41 @@ size so menus and the game share one pixel grid.
   remaining players agree (disagreement means "disputed", unrated). Ratings
   are Glicko-2 by placing; in 2v2 teammates are not rated against each other
   (`rating.Entry.Team`). All modes share one leaderboard.
+
+## Thornwood
+
+* A 3v3 lane battler (room kinds `duel` 1v1, `team2` 2v2, `team3` 3v3). Every
+  match has six heroes: bots take any place without a person. Bots run inside
+  the deterministic sim (`botThink` every 4 ticks), so they behave the same
+  on every client and need no extra network traffic. A player who leaves hands
+  their hero to a bot, and a team with no people left loses.
+* The map is fixed and point-symmetric (96×96 tiles, `map.js`): three lanes,
+  a river on the diagonal, five towers per lane, a core and a fountain (the
+  shop) per side, and neutral camps (spiders, gnomes, mushroom folk, and a
+  moss dragon on each side of the river). Towers are protected while the
+  previous tier stands; the core opens once any of the team's tier-5 towers falls.
+* The sim (`sim.js`) is integer-only like Ironvale's, in 1/128 tiles at 20
+  ticks/s. Heroes path with A* (8 directions, string-pulled); creeps follow
+  their lane's waypoints. Data (heroes, abilities, items, creeps, neutrals) is
+  in `defs.js`. Abilities are built from a few kinds (nuke, line shot, area,
+  nova, blink, dash, charge, buff, heal, shield, lingering zone), so a new
+  hero is mostly data.
+* Items: 10 basic items and 6 recipes made from them. Buying a recipe uses
+  the parts the hero carries and buys the missing ones; selling returns half.
+* Models (`models.js`): one `Model` base class holds a list of parts
+  (low-poly primitives on bones) and draws them as instances through
+  `Renderer3D`. `Humanoid` adds the shared rig and walk, attack, cast and
+  death poses; each hero, creep and neutral is a subclass that only dresses
+  the rig (`dress()`), with optional pose tweaks (`extraPose`). Spiders and
+  the dragon are their own `Model` subclasses.
+* Rendering (`render.js`): an orthographic camera at a 48° pitch, rotated so
+  each team's base is at the bottom of the screen. Terrain is a vertex-coloured
+  mesh; trees and decor are instanced and culled per frame, and trees between
+  the camera and the player's hero are cut down to stumps. Fog of war is a mesh
+  whose vertex alphas are rewritten each frame (`Mesh.updateColors`). Picking
+  uses `Camera.ray`, and HUD bars use `Camera.project`.
+* Server: the same lockstep relay and report-agreement as Ironvale, with hero
+  and team picks in the lobby. Ratings by team, only when both teams have a person.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

@@ -1,0 +1,8 @@
+{
+  "name": "thornwood",
+  "title": "Thornwood",
+  "description": "3v3 forest MOBA with lockstep netcode. Six heroes, three lanes of five towers, jungle camps and a shop; bots fill empty places.",
+  "players": "1-6",
+  "port": 8205,
+  "color": "#9be36b"
+}

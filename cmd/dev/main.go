@@ -21,6 +21,7 @@ import (
 	brawlbit "github.com/plainsight/slopframework/games/brawlbit/server"
 	ironvale "github.com/plainsight/slopframework/games/ironvale/server"
 	kartwheel "github.com/plainsight/slopframework/games/kartwheel/server"
+	thornwood "github.com/plainsight/slopframework/games/thornwood/server"
 	"github.com/plainsight/slopframework/identity"
 	"github.com/plainsight/slopframework/server/auth"
 	"github.com/plainsight/slopframework/server/game"
@@ -33,6 +34,7 @@ var games = map[string]func(game.Config) (*game.Server, error){
 	"brawlbit":  brawlbit.New,
 	"kartwheel": kartwheel.New,
 	"ironvale":  ironvale.New,
+	"thornwood": thornwood.New,
 }
 
 func main() {
