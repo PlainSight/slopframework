@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  init, step, hash, get, inCommand, atBase, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
+  init, step, hash, get, inCommand, atBase, cpuRate, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
   K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_WILD, R_PARTY, R_LANE, TR_REST, TR_MARCH, TR_RETURN,
 } from '../../games/wildbound/client/sim.js';
 import { encode, decodeCmd, C, ORD } from '../../games/wildbound/client/cmd.js';
@@ -194,7 +194,7 @@ test('wildbound: a full bot match ends with a Beacon destroyed in 20-50 minutes'
   assert.ok(s.tamers.every((t) => t.kind === K_TAMER));
 });
 
-test('wildbound: one Umbral rival per player, with a stronger starter and their own look', () => {
+test('wildbound: one Umbral rival per player, starting as weak as the players, with their own look', () => {
   for (const n of [1, 2, 4]) {
     const slots = Array.from({ length: n }, (_, i) => ({ slot: i, id: 'p' + i, name: 'P' + i }));
     const s = init({ seed: 5, starterPicks: slots.map(() => 0), looks: slots.map((_, i) => 15 - i), difficulty: 1 }, slots);
@@ -204,8 +204,13 @@ test('wildbound: one Umbral rival per player, with a stronger starter and their 
     assert.deepEqual(mine.map((t) => t.look), slots.map((_, i) => 15 - i));
     assert.deepEqual(rivals.map((t) => t.look), rivals.map((_, i) => 16 + i));
     const sp = (t) => SPECIES[get(s, t.party[0]).species];
-    assert.ok(rivals.every((t) => sp(t).rarity > sp(mine[0]).rarity));
+    assert.ok(rivals.every((t) => sp(t).rarity === sp(mine[0]).rarity && get(s, t.party[0]).level === get(s, mine[0].party[0]).level));
   }
+  // Their gold and xp rates ramp up over the match.
+  const s = init({ seed: 5, difficulty: 1 }, []);
+  const r0 = cpuRate(s, 'cpuXp');
+  s.tick = 20 * 60 * 30;
+  assert.ok(cpuRate(s, 'cpuXp') > r0 && r0 < 100);
 });
 
 test('wildbound: lane trainers march, walk home when their critter is knocked out, and move when the academy falls', () => {

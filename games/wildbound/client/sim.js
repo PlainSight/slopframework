@@ -10,7 +10,7 @@ import {
   THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
   FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
-  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME,
+  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP,
 } from './defs.js';
 import { buildMap } from './map.js';
 import { decodeCmd, C, ORD } from './cmd.js';
@@ -76,10 +76,10 @@ export function init(params, slots) {
       // Looks: the player's choice, else one template each.
       const lk = slot >= 0 && p.looks ? p.looks[slot] : -1;
       let look = lk >= 0 && lk < LOOKS.rival ? lk : (k % LOOKS.templates) * LOOKS.palettes + (t === 0 && slot < 0 ? 1 : 0);
-      // The Umbral Four bring stronger starters.
+      // The Umbral Four bring their own starters (stronger only on Hard).
       if (t === 1) { pick = SPECIES_BY_NAME[RIVALS[k].starters[s.diff]]; look = LOOKS.rival + k; }
       const tm = spawnTamer(s, t, k, slot, look);
-      const level = t === 1 && s.diff >= 1 ? 3 : 2;
+      const level = 2;
       addToParty(s, tm, newCritter(s, pick, level, t, R_PARTY));
       if (slot >= 0) s.players[slot] = { slot, team: t, tamer: tm.id, left: false };
     }
@@ -174,11 +174,11 @@ function refresh(s, e) {
     const badges = s.teams[e.team].badges;
     GYMS.forEach((g, i) => { if (badges[i]) { hpB += g.bonus.hp || 0; atkB += g.bonus.atk || 0; spdB += g.bonus.spd || 0; cdr += g.bonus.cdr || 0; xpB += g.bonus.xp || 0; } });
   }
-  if (e.role === R_PARTY && e.team === 1) xpB += DIFFICULTY[s.diff].cpuXp - 100;
   const oldMax = e.maxhp;
-  e.maxhp = div(statAt(sp.hp, L, GROWTH.hp) * (100 + hpB), 100);
-  e.atk = div(statAt(sp.atk, L, GROWTH.atk) * (100 + atkB), 100);
-  e.def = div(statAt(sp.def, L, GROWTH.def) * (100 + defB), 100);
+  const lane = e.role === R_LANE;
+  e.maxhp = div(statAt(sp.hp, L, GROWTH.hp) * (100 + hpB) * (lane ? LANE_STATS.hp : 100), 10000);
+  e.atk = div(statAt(sp.atk, L, GROWTH.atk) * (100 + atkB) * (lane ? LANE_STATS.atk : 100), 10000);
+  e.def = div(statAt(sp.def, L, GROWTH.def) * (100 + defB) * (lane ? LANE_STATS.def : 100), 10000);
   e.spd = div(sp.spd * (100 + spdB), 100);
   e.cdr = imin(40, cdr); e.xpB = xpB;
   if (oldMax > 1 && e.hp > 0) e.hp = imax(1, div(e.hp * e.maxhp, oldMax));
@@ -400,6 +400,7 @@ function heal(e, n) { if (e.hp > 0) e.hp = imin(e.maxhp, e.hp + n); }
 
 function giveXP(s, e, xp) {
   if (e.level >= MAX_LEVEL) return;
+  if (e.role === R_PARTY && e.team === 1) xp = div(xp * cpuRate(s, 'cpuXp'), 100);
   e.xp += div(xp * (100 + e.xpB), 100);
   let up = false;
   while (e.level < MAX_LEVEL && e.xp >= xpToNext(e.level)) {
@@ -410,9 +411,15 @@ function giveXP(s, e, xp) {
   if (e.level >= MAX_LEVEL) e.xp = 0;
 }
 
+/** The Umbral Four's gold or experience rate (%) now: rises from the start value to the end value over CPU_RAMP minutes. */
+export function cpuRate(s, key) {
+  const [a, b] = DIFFICULTY[s.diff][key], end = sec(CPU_RAMP * 60);
+  return a + div((b - a) * imin(s.tick, end), end);
+}
+
 function addGold(s, tm, n) {
   if (!tm) return;
-  if (tm.team === 1) n = div(n * DIFFICULTY[s.diff].cpuGold, 100);
+  if (tm.team === 1) n = div(n * cpuRate(s, 'cpuGold'), 100);
   tm.gold += n;
 }
 /** The tamer behind an attacker (a party critter's owner, or the tamer itself). */

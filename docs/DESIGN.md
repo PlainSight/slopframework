@@ -413,11 +413,14 @@ size so menus and the game share one pixel grid.
 
 * Co-op only: room kind `coop`, 1–4 people against the Umbral Four, who field
   one CPU tamer per player (Vesper, Morwen, Corvin, Ignatius, in that order).
-  They play by the same rules and AI as everyone else but start with a stronger
-  critter (`RIVALS` in `defs.js`: a rarer species, and on Hard a rare one a
-  level higher). The lobby picks a starter (`starter`) and an outfit (`look`,
-  0–15 = template × 4 + palette); the host picks the difficulty (Relaxed,
-  Normal, Hard: CPU gold and xp rates and how often CPU tamers think).
+  They play by the same rules and AI as everyone else and start as weak as the
+  players: a first-stage critter at level 2 (`RIVALS` in `defs.js`; only Hard
+  gives them a second-stage one). Their edge grows over the match: their gold
+  and xp rates (`cpuGold`, `cpuXp`, % of a player's) rise linearly from a start
+  value to an end value over `CPU_RAMP` (25) minutes — Relaxed 60→85, Normal
+  85→120, Hard 100→145 (`cpuRate` in the sim). The lobby picks a starter
+  (`starter`) and an outfit (`look`, 0–15 = template × 4 + palette); the host
+  picks the difficulty (the CPU curve and how often CPU tamers think).
   `StartLockstep` params are `{seed, starterPicks, looks, difficulty}`; a
   `size` param (tamers per side) fills team 0 with bots for bot-only matches.
   Results use the same report agreement as the other lockstep games; there are
@@ -429,7 +432,8 @@ size so menus and the game share one pixel grid.
 * Lane trainers (`K_TRAINER`): each side has a fixed roster, six per lane, half
   living in each of the lane's academies. At every wave call (30 s) the rested
   ones step out and throw out a Plain critter (Pipkit or Burrowl) at the lane
-  level, then follow a little behind it. They cannot be attacked. When their
+  level (`LANE_LEVEL`: 2 + ¾ per minute) with boosted stats (`LANE_STATS`:
+  135% health, 125% attack, 120% defence), then follow a little behind it. They cannot be attacked. When their
   critter is knocked out they walk home: to their own academy if it stands,
   else the nearest academy of their side still standing, else the Beacon, and
   rest there (6 s) before the next call. Losing front academies therefore

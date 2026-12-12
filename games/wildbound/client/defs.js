@@ -20,12 +20,14 @@ export const MOVE_LEVELS = [1, 3, 6, 10]; // a species learns its moves at these
 export const TEAM_COLORS = ['#55b6ff', '#ff6a5a'];
 export const TEAM_NAMES = ['Tamers', 'Umbral Four'];
 
-/** The rival tamers, one per player (the first N play). Starters by difficulty: Relaxed, Normal, Hard. */
+/** The rival tamers, one per player (the first N play). Starters by difficulty: Relaxed, Normal, Hard.
+ *  They start as weak as the players (a first-stage critter at level 2); only Hard gives them a
+ *  second-stage starter. Their edge comes later, from the CPU scaling curve in DIFFICULTY. */
 export const RIVALS = [
-  { name: 'Vesper', title: 'the Nightbloom', starters: ['Shadecat', 'Shadecat', 'Nightveil'] },
-  { name: 'Morwen', title: 'the Pale', starters: ['Rimehorn', 'Rimehorn', 'Frostfang'] },
-  { name: 'Corvin', title: 'the Stormcrow', starters: ['Voltail', 'Voltail', 'Stormwing'] },
-  { name: 'Ignatius', title: 'the Cinder King', starters: ['Emberhound', 'Emberhound', 'Magmaw'] },
+  { name: 'Vesper', title: 'the Nightbloom', starters: ['Gloomoth', 'Gloomoth', 'Shadecat'] },
+  { name: 'Morwen', title: 'the Pale', starters: ['Frostling', 'Frostling', 'Rimehorn'] },
+  { name: 'Corvin', title: 'the Stormcrow', starters: ['Zapbug', 'Zapbug', 'Voltail'] },
+  { name: 'Ignatius', title: 'the Cinder King', starters: ['Cindermouse', 'Cindermouse', 'Emberhound'] },
 ];
 /** Tamer looks: 0-15 players (template × 4 + palette), 16-19 the Umbral Four, 20-23 gym leaders, 24/25 lane trainers. */
 export const LOOKS = { templates: 4, palettes: 4, rival: 16, gym: 20, cadet: 24, heir: 25 };
@@ -265,7 +267,8 @@ export const BADGE_GOLD = 250;
 export const LANE_UNITS = ['Pipkit', 'Burrowl'];   // melee, ranged (both Plain)
 export const LANE_TRAINERS = 6;  // per lane per side, half homed at each academy
 export const TRAINER = { spd: 24, rest: 6, follow: 1.6, radius: 0.3 }; // rest s at the academy
-export const LANE_LEVEL = (minutes) => 1 + Math.trunc((minutes * 2) / 3);
+export const LANE_LEVEL = (minutes) => 2 + Math.trunc((minutes * 3) / 4);
+export const LANE_STATS = { hp: 135, atk: 125, def: 120 }; // % of a normal critter's stats at that level
 export const ACADEMY_LEVEL = 1;  // lane critters gain a level per enemy academy their side has taken
 export const OVERTIME = 40;      // minutes: base Lodges stop defending and Beacons take 50% more damage
 export const WAVE_EVERY = 30;    // s
@@ -281,11 +284,14 @@ export const BOUNTY = { lane: 15, wild: 20, wildPerLevel: 4, critter: 45, tamer:
 export const XP_RANGE = 10;      // tiles
 export const WILD_RESPAWN = 45;  // s
 export const LEGEND_FIRST = 12 * 60, LEGEND_EVERY = 8 * 60;
+// The Umbral Four's gold and experience rates (% of a player's): [at the start, at RAMP minutes and after],
+// rising linearly in between, so they start level with the players and pull ahead in the late game.
 export const DIFFICULTY = [
-  { name: 'Relaxed', cpuGold: 65, cpuXp: 65, think: 10 },
-  { name: 'Normal', cpuGold: 100, cpuXp: 100, think: 6 },
-  { name: 'Hard', cpuGold: 125, cpuXp: 125, think: 4 },
+  { name: 'Relaxed', cpuGold: [60, 85], cpuXp: [60, 85], think: 10 },
+  { name: 'Normal', cpuGold: [85, 120], cpuXp: [85, 120], think: 6 },
+  { name: 'Hard', cpuGold: [100, 145], cpuXp: [100, 145], think: 4 },
 ];
+export const CPU_RAMP = 25; // minutes
 
 // --- conversion to sim units ---------------------------------------------------------------------
 
