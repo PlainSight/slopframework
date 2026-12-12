@@ -6,7 +6,7 @@
 // every client.
 import {
   T, S, MAP, TEAM_SIZE, PARTY, STORAGE, BAG, MAX_LEVEL, MOVE_LEVELS, SPECIES, MOVES, MV, ITEMS, IT, GYMS, RARITY,
-  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, ORB_RANGE,
+  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, ORB_RESTOCK, CATCH_HP, ORB_RANGE,
   THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
   FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
@@ -127,8 +127,8 @@ function spawnTamer(s, team, k, slot, look) {
   const e = addEnt(s, { kind: K_TAMER, team, x: lx + (team ? -1 : 1) * (130 + off), y: ly + (team ? 1 : -1) * (130 - off), radius: tiles(TAMER.radius) });
   Object.assign(e, {
     idx, k, ctrl: slot, human: slot >= 0, look, gold: START_GOLD, goldAcc: 0,
-    bag: [{ it: IT.LURE, n: 3 }, { it: IT.POTION, n: 2 }, null, null, null, null],
-    party: [], storage: [], respawnAt: 0, kos: 0, catches: 0, deaths: 0, orbAt: 0,
+    bag: [{ it: IT.POTION, n: 2 }, null, null, null, null, null],
+    party: [], storage: [], respawnAt: 0, kos: 0, catches: 0, deaths: 0, orbAt: 0, orbBuyAt: 0,
     order: null, path: null, pathGoal: null, pathAt: 0,
     bot: { role: k, next: 0, goal: null, quarry: 0, quarryAt: 0, home: false },
   });
@@ -741,6 +741,7 @@ export function buyError(s, tm, i) {
   if (!I) return 'No such item';
   if (!tm.on) return 'Down';
   if (!atLodge(s, tm)) return 'Visit a Lodge to shop';
+  if (I.kind === 'orb' && s.tick < tm.orbBuyAt) { const t = Math.ceil((tm.orbBuyAt - s.tick) / S); return `Next orb in ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; }
   if (tm.gold < I.cost) return 'Not enough gold';
   if (I.stack) { const b = tm.bag.find((x) => x && x.it === i); if (b && b.n >= I.stack) return 'Stack is full'; if (b) return ''; }
   if (I.kind === 'held' && tm.bag.some((x) => x && x.it === i)) return 'Already carried';
@@ -751,6 +752,7 @@ function buy(s, tm, i) {
   if (buyError(s, tm, i)) return;
   const I = ITEMS[i];
   tm.gold -= I.cost;
+  if (I.kind === 'orb') tm.orbBuyAt = s.tick + sec(ORB_RESTOCK);
   const b = I.stack ? tm.bag.find((x) => x && x.it === i) : null;
   if (b) b.n++; else tm.bag[tm.bag.indexOf(null)] = { it: i, n: 1 };
   if (I.kind === 'held') refreshTamer(s, tm);
@@ -1302,8 +1304,8 @@ function botShop(s, tm) {
     if (worst >= 0 && rec.level + SPECIES[rec.species].rarity * 2 > wl + 1) swap(s, tm, worst, j);
   });
   for (let k = 0; k < 4; k++) {
-    if (bagCount(tm, 'orb') < 4 && !buyError(s, tm, IT.SILVER) && tm.gold > 500) { buy(s, tm, IT.SILVER); continue; }
-    if (bagCount(tm, 'orb') < 3 && !buyError(s, tm, IT.LURE)) { buy(s, tm, IT.LURE); continue; }
+    if (bagCount(tm, 'orb') < 2 && !buyError(s, tm, IT.SILVER) && tm.gold > 900) { buy(s, tm, IT.SILVER); continue; }
+    if (bagCount(tm, 'orb') < 2 && !buyError(s, tm, IT.LURE)) { buy(s, tm, IT.LURE); continue; }
     if (bagCount(tm, 'potion') < 2 && !buyError(s, tm, IT.POTION)) { buy(s, tm, IT.POTION); continue; }
     const next = BOT_BUILD.find((i) => !tm.bag.some((b) => b && b.it === i));
     if (next !== undefined && !buyError(s, tm, next)) { buy(s, tm, next); continue; }

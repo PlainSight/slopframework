@@ -158,6 +158,30 @@ test('wildbound: catching a weakened wild critter', () => {
   assert.ok(tm.party.length <= PARTY);
 });
 
+test('wildbound: orbs must be bought, one every 4 minutes, and a failed throw loses the orb', () => {
+  const s = init({ seed: 13, starters: [-1], difficulty: 1 }, slots1);
+  const tm = me(s);
+  assert.ok(!tm.bag.some((b) => b && ITEMS[b.it].kind === 'orb'), 'no free orbs');
+  tm.gold = 5000;
+  run(s, 2, cmd(encode.buy(IT.LURE)));
+  assert.equal(tm.bag.find((b) => b && b.it === IT.LURE).n, 1);
+  assert.match(buyError(s, tm, IT.LURE), /^Next orb in (4:00|3:5\d)$/);
+  assert.match(buyError(s, tm, IT.STAR), /^Next orb in/, 'the wait covers every kind of orb');
+  assert.equal(buyError(s, tm, IT.POTION), '', 'medicine is not rationed');
+  tm.orbBuyAt = s.tick;
+  run(s, 2, cmd(encode.buy(IT.LURE)));
+  assert.equal(tm.bag.find((b) => b && b.it === IT.LURE).n, 2);
+  // A throw spends the orb whether or not the catch holds.
+  s.passive = [0, 1];
+  run(s, 20 * 10, []);
+  const w = s.ents.find((e) => e.kind === K_CRIT && e.role === R_WILD && e.on);
+  tm.x = tm.px = w.x + 3 * T; tm.y = tm.py = w.y;
+  w.hp = Math.max(1, Math.floor(w.maxhp / 10));
+  const slot = tm.bag.findIndex((b) => b && b.it === IT.LURE);
+  run(s, 2, cmd(encode.use(slot, w.id)));
+  assert.equal(tm.bag[slot].n, 1);
+});
+
 test('wildbound: a full bot match ends with a Beacon destroyed in 20-50 minutes', () => {
   const { s } = botGame(1, 20 * 60 * 50);
   assert.ok(s.over, 'match over');

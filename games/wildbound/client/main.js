@@ -219,7 +219,7 @@ function onTick(g) {
       case 'throwOrb': if (mine(ev.owner)) sfx.throwOrb(); break;
       case 'capture': if (mine(ev.owner)) { g.catching.set(ev.id, { chance: ev.chance, t: app.time }); sfx.wobble(); } break;
       case 'bounce': if (mine(ev.owner)) { pushMsg('Too strong! Weaken it below 40% health first.', '#ff9a6a'); sfx.error(); } break;
-      case 'miss': if (mine(ev.owner)) pushMsg('The orb missed.', '#cccccc'); break;
+      case 'miss': if (mine(ev.owner)) pushMsg('The orb missed and was lost.', '#cccccc'); break;
       case 'caught': {
         g.catching.delete(ev.id);
         const tm = s.byId.get(ev.owner);
@@ -230,7 +230,7 @@ function onTick(g) {
         } else if (tm) pushMsg(`${tamerName(g, tm)} caught a ${SPECIES[ev.species].name}`, ally(ev.team) ? '#a8d8ff' : '#ffb0a0');
         break;
       }
-      case 'escape': g.catching.delete(ev.id); if (mine(ev.owner)) { sfx.escape(); pushMsg('Oh no! It broke free!', '#ffb06a'); } break;
+      case 'escape': g.catching.delete(ev.id); if (mine(ev.owner)) { sfx.escape(); pushMsg('Oh no! It broke free — the orb is lost.', '#ffb06a'); } break;
       case 'out': if (mine(ev.owner)) sfx.out(); break;
       case 'recall': if (mine(ev.owner)) sfx.recall(); break;
       case 'healed': if (mine(ev.owner)) { sfx.heal(ev.n); pushMsg('Your critters are fully healed!', '#a8ffb8'); } break;
@@ -715,11 +715,15 @@ function drawParty(g, b, me, width, height, hit) {
     if (open || (g.sel.includes(i) && c)) b.rectOutline(x - 1, y - 1, cw + 2, ch + 2, open ? PAL.gold : PAL.gold + '88', 2);
     b.text(String(i + 1), x + 6, y + 5, { size: S1, color: PAL.gold + 'aa' });
     if (!c) {
-      pix(b, ORB_SHUT, x + 10, y + 16, 3, ORB_EMPTY);
+      // Catching needs an orb from a Lodge; without one the slot just waits.
+      const orb = bestOrb(me), aiming = g.aim && g.aim.kind === 'orb';
+      pix(b, ORB_SHUT, x + 10, y + 16, 3, orb >= 0 ? ORB_PAL : ORB_EMPTY);
       b.text('EMPTY', x + 56, y + 16, { size: S2, color: PAL.dim });
-      b.text('CLICK TO CATCH ONE', x + 56, y + 38, { size: S1, color: PAL.dim });
+      b.text(aiming ? 'CLICK A WILD CRITTER' : orb >= 0 ? `CLICK TO CATCH (${me.bag[orb].n})` : 'BUY AN ORB TO CATCH', x + 56, y + 38, { size: S1, color: aiming ? PAL.gold : orb >= 0 ? '#a8ffb8' : PAL.dim });
       if (over) {
-        tip = { title: 'Catch a critter', lines: ['Weaken a wild critter below ' + CATCH_HP + '% health,', 'then click here and click it to throw an orb.', '!Only wild critters can be caught'], x };
+        tip = orb >= 0
+          ? { title: 'Catch a critter', lines: [`Throws your ${ITEMS[me.bag[orb].it].name}: weaken a wild critter`, `below ${CATCH_HP}% health, then click it.`, '!The orb is used up even if the catch fails', '!Only wild critters can be caught'], x }
+          : { title: 'No orbs', lines: ['Orbs are sold at Lodges, one every 4 minutes.', 'Each throw uses one up, caught or not.'], x };
         if (input.pressed('Mouse0')) startCatch(g, me);
       }
       continue;
@@ -775,11 +779,16 @@ function clickMember(g, me, i) {
 }
 
 /** Throw mode for an empty slot: the best orb in the bag. */
-function startCatch(g, me) {
-  sfx.click();
+/** Bag slot of the best orb carried, or -1. */
+function bestOrb(me) {
   let best = -1;
   me.bag.forEach((it, i) => { if (it && ITEMS[it.it].kind === 'orb' && (best < 0 || ITEMS[it.it].mult > ITEMS[me.bag[best].it].mult)) best = i; });
-  if (best < 0) { fail('No orbs left — buy some at a Lodge'); return; }
+  return best;
+}
+function startCatch(g, me) {
+  const best = bestOrb(me);
+  if (best < 0) { fail('You need an orb to catch — buy one at a Lodge'); return; }
+  sfx.click();
   g.cmd = -1;
   g.aim = { kind: 'orb', bag: best };
 }
@@ -881,7 +890,13 @@ function drawShop(g, b, me, width, height, hit) {
       const err = buyError(s, me, it), over = hit(ix, iy, isz, isz + 14);
       box(ix, iy, isz, isz, over ? PAL.hover : PAL.sunk, !over);
       sprite(b, 'i' + it, ix + 5, iy + 5, isz - 10, isz - 10);
-      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 4, { size: S1, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : PAL.gold });
+      const wait = ITEMS[it].kind === 'orb' && s.tick < me.orbBuyAt;
+      if (wait) {
+        b.rect(ix + 2, iy + 2, isz - 4, isz - 4, '#000000aa');
+        const t = Math.ceil((me.orbBuyAt - s.tick) / TICK_RATE);
+        b.text(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, ix + isz / 2, iy + isz / 2 - 4, { size: S1, align: 'center', color: '#ffffff' });
+      }
+      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 4, { size: S1, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : wait ? PAL.dim : PAL.gold });
       if (over) {
         tip = { it, err, x: ix };
         if (input.pressed('Mouse0')) { if (err) fail(err); else send(g, encode.buy(it)); }
@@ -889,7 +904,7 @@ function drawShop(g, b, me, width, height, hit) {
     });
     yy += 16 + 2 * (isz + 20);
   };
-  section('ORBS AND MEDICINE', [0, 1, 2, 3, 4, 5, 6]);
+  section('ORBS (1 PER 4 MIN) · MEDICINE', [0, 1, 2, 3, 4, 5, 6]);
   section('HELD ITEMS · WHOLE PARTY', [7, 8, 9, 10, 11, 12, 13]);
   if (base) {
     b.text(me.storage.length ? 'STORAGE · CLICK TO SWAP' : 'STORAGE · EMPTY', x + 12, yy, { size: S1, color: PAL.dim });
@@ -1367,7 +1382,7 @@ function controlsScreen() {
       ['Music', 'M: on / off (it changes for roaming, long grass and battles)'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
-    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 8, dim: true });
+    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb from an empty party card. Orbs are expensive, Lodges sell you one every 4 minutes, and a throw uses the orb up even if the critter breaks free. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 8, dim: true });
     ui.label('Elements: moves deal 150% against elements they are strong against and 65% against resistant ones (Ember > Leaf, Tide > Ember, Leaf > Tide, Volt > Tide…). Win gym battles for badges that boost your whole team.', { size: 8, dim: true });
     if (ui.button('Back') || ui.back()) screen = client.connected ? 'menu' : 'connecting';
   });

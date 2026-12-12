@@ -447,7 +447,10 @@ size so menus and the game share one pixel grid.
   moves from their species list. Damage uses the move's element against the
   target's: ×2, ×½ or ×1 (`defs.js` has the chart). A wild critter below 40%
   health (`CATCH_HP`) can be caught; the chance depends on its health, rarity,
-  the Orb (Lure, Silver, Gold, Star) and status. Gyms hold a leader and their
+  the Orb (Lure, Silver, Gold, Star) and status. Orbs are expensive
+  (300–1600 gold), tamers start with none, a Lodge sells each tamer one orb
+  every `ORB_RESTOCK` (4 minutes, any kind), and a throw uses the orb up
+  whether the catch holds, the critter breaks free or the orb misses. Gyms hold a leader and their
   team; beating them grants a badge (passive bonuses for the whole team).
 * Art (`art.js`, painted in code at load): 30 critters, each also painted from
   behind (the same painter with faces, bellies and muzzles left out: `eye` and

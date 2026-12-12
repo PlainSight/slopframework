@@ -216,10 +216,10 @@ export const ATTACK_CD = 1.2;    // s
 
 // kind: orb (capture, mult = catch rate %), potion (heal %), revive, held (passive while carried)
 export const ITEMS = [
-  { name: 'Lure Orb', kind: 'orb', cost: 40, mult: 100, stack: 10, tip: 'Throw at a weakened wild critter to catch it.' },
-  { name: 'Silver Orb', kind: 'orb', cost: 120, mult: 160, stack: 10, tip: 'A better chance to catch.' },
-  { name: 'Gold Orb', kind: 'orb', cost: 320, mult: 250, stack: 5, tip: 'A much better chance to catch.' },
-  { name: 'Star Orb', kind: 'orb', cost: 900, mult: 500, stack: 3, tip: 'For rare and legendary critters.' },
+  { name: 'Lure Orb', kind: 'orb', cost: 300, mult: 100, stack: 3, tip: 'Throw at a weakened wild critter to catch it. Used up even if it fails.' },
+  { name: 'Silver Orb', kind: 'orb', cost: 550, mult: 160, stack: 3, tip: 'A better chance to catch. Used up even if it fails.' },
+  { name: 'Gold Orb', kind: 'orb', cost: 900, mult: 250, stack: 3, tip: 'A much better chance to catch. Used up even if it fails.' },
+  { name: 'Star Orb', kind: 'orb', cost: 1600, mult: 500, stack: 3, tip: 'For rare and legendary critters. Used up even if it fails.' },
   { name: 'Potion', kind: 'potion', cost: 50, heal: 35, stack: 5, tip: 'Heals a critter by 35%.' },
   { name: 'Super Potion', kind: 'potion', cost: 150, heal: 75, stack: 5, tip: 'Heals a critter by 75%.' },
   { name: 'Revive', kind: 'revive', cost: 220, stack: 3, tip: 'Wakes a fainted critter with half its health.' },
@@ -233,6 +233,8 @@ export const ITEMS = [
 ];
 export const IT = Object.freeze({ LURE: 0, SILVER: 1, GOLD_ORB: 2, STAR: 3, POTION: 4, SUPER: 5, REVIVE: 6 });
 export const SELL_PCT = 50;
+/** Seconds after buying an orb before the Lodges will sell you another (any kind). */
+export const ORB_RESTOCK = 240;
 export const CATCH_HP = 40;      // wild critters below this health % can be caught
 export const ORB_RANGE = 7;      // tiles from the tamer
 export const THROW_RANGE = 7;    // sending a critter out
