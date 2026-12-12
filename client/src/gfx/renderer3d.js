@@ -38,6 +38,37 @@ void main() {
 // Shadow pass: depth only.
 const FS_DEPTH = `void main() {}`;
 
+// Sprites: camera-facing quads anchored at their bottom centre. Same instance
+// layout as meshes: [x, y, z, emissive,  w, h, flipX, 0,  r, g, b, a,  u0, v0, u1, v1].
+const VS_SPRITE = `
+layout(location=0) in vec3 aPos;     // corner: x in -0.5..0.5, y in 0..1
+layout(location=4) in vec4 aIPos;
+layout(location=5) in vec4 aIScale;
+layout(location=6) in vec4 aIColor;
+layout(location=7) in vec4 aIUv;
+uniform mat4 uViewProj;
+uniform mat4 uShadowVP;
+uniform vec3 uBillRight;
+uniform vec3 uBillUp;
+uniform vec3 uSpriteNormal;
+out vec3 vNormal; out vec4 vColor; out vec2 vUv; out vec3 vWorld; out float vEmissive; out vec4 vShadow;
+void main() {
+  vec3 world = aIPos.xyz + uBillRight * (aPos.x * aIScale.x) + uBillUp * (aPos.y * aIScale.y);
+  float u = aIScale.z > 0.5 ? 0.5 - aPos.x : aPos.x + 0.5;
+  vUv = vec2(mix(aIUv.x, aIUv.z, u), mix(aIUv.w, aIUv.y, aPos.y));
+  vWorld = world;
+  vNormal = uSpriteNormal;
+  vColor = aIColor;
+  vEmissive = aIPos.w;
+  vShadow = uShadowVP * vec4(world, 1.0);
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+const FS_DEPTH_TEX = `
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform float uAlphaTest;
+void main() { if (texture(uTex, vUv).a < uAlphaTest) discard; }`;
+
 const FS = `
 in vec3 vNormal; in vec4 vColor; in vec2 vUv; in vec3 vWorld; in float vEmissive; in vec4 vShadow;
 uniform vec4 uColor;
@@ -51,6 +82,7 @@ uniform vec2 uFog;      // near, far (far <= near disables)
 uniform vec3 uCamPos;
 uniform bool uUseTex;
 uniform bool uUnlit;
+uniform float uAlphaTest;  // discard fragments with alpha below this (0 = off)
 uniform sampler2D uTex;
 uniform bool uShadowOn;
 uniform float uShadowSoft;   // texel size of the shadow map
@@ -69,6 +101,7 @@ float shadowAt(vec3 n) {
 void main() {
   vec4 base = uColor * vColor;
   if (uUseTex) base *= texture(uTex, vUv);
+  if (base.a < uAlphaTest) discard;
   vec3 n = normalize(vNormal);
   vec3 lit;
   if (uUnlit) {
@@ -96,7 +129,7 @@ void main() {
  *   uvs?: ArrayLike<number>, indices?: ArrayLike<number>, dynamic?: boolean}} MeshData
  * @typedef {{color?: import('./color.js').ColorLike, emissive?: number, texture?: import('./gl.js').Texture,
  *   unlit?: boolean, transparent?: boolean, cull?: boolean, depthWrite?: boolean, additive?: boolean,
- *   castShadow?: boolean, receiveShadow?: boolean}} Material
+ *   castShadow?: boolean, receiveShadow?: boolean, alphaTest?: number, normal?: number[]}} Material
  * castShadow defaults to true for opaque lit materials and false for transparent, additive or unlit ones;
  * receiveShadow defaults to true.
  */
@@ -320,6 +353,8 @@ export class Renderer3D {
     this._depth = null;
     // A 1×1 depth texture keeps the shadow sampler valid while shadows are off.
     this._noShadow = this._depthTexture(1);
+    /** @type {Shader|null} */ this._sprite = null;
+    /** @type {Shader|null} */ this._spriteDepth = null;
   }
 
   _depthTexture(size) {
@@ -439,7 +474,7 @@ export class Renderer3D {
     this.shader.set({
       uShadowOn: this._shadowsOn && m.receiveShadow !== false,
       uModel: model, uColor: rgba(m.color || '#ffffff'), uEmissive: m.emissive || 0,
-      uUseTex: !!m.texture, uUnlit: !!m.unlit,
+      uUseTex: !!m.texture, uUnlit: !!m.unlit, uAlphaTest: m.alphaTest || 0,
     });
     if (m.texture) m.texture.bind(0);
     if (m.cull === false) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
@@ -489,6 +524,60 @@ export class Renderer3D {
     if (mesh.indexed) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0, mesh.instanceCount);
     else gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.count, mesh.instanceCount);
     gl.bindVertexArray(null);
+  }
+
+  /**
+   * Draw a SpriteBatch3D: textured quads facing `camera` (the frame's camera;
+   * pass it explicitly in the shadow pass, which runs before begin()). Cut-out
+   * pixels (alpha below material.alphaTest, default 0.5) are discarded, so
+   * sprites write depth and cast shaped shadows like any opaque mesh.
+   * @param {import('./sprites3d.js').SpriteBatch3D} batch @param {Material} [material]
+   * @param {Camera} [camera]
+   */
+  drawSprites(batch, material = {}, camera = this.camera || undefined) {
+    if (!batch.count || !camera) return;
+    const gl = this.gl, v = camera.view;
+    const right = [v[0], v[4], v[8]], up = [v[1], v[5], v[9]];
+    const m = { cull: false, alphaTest: 0.5, castShadow: true, ...material, texture: batch.texture };
+    if (!this._sprite) {
+      this._sprite = new Shader(gl, VS_SPRITE, FS);
+      this._spriteDepth = new Shader(gl, VS_SPRITE, FS_DEPTH_TEX);
+    }
+    batch.upload();
+    let sh;
+    if (this._shadowPass) {
+      if (m.castShadow === false) return;
+      sh = /** @type {Shader} */ (this._spriteDepth).use();
+      sh.set({ uViewProj: /** @type {any} */ (this._shadow).viewProj, uShadowVP: IDENTITY, uBillRight: right, uBillUp: up,
+        uSpriteNormal: [0, 1, 0], uTex: 0, uAlphaTest: m.alphaTest });
+      m.texture.bind(0);
+      gl.disable(gl.CULL_FACE);
+    } else {
+      sh = /** @type {Shader} */ (this._sprite).use();
+      const sv = this._shadowsOn ? /** @type {any} */ (this._shadow).viewProj : IDENTITY;
+      sh.set({
+        uViewProj: camera.viewProj, uLightDir: this.light.dir, uLightColor: this.light.color,
+        uSky: this.ambient.sky, uGround: this.ambient.ground, uFogColor: this.fog.color,
+        uFog: [this.fog.near, this.fog.far], uCamPos: camera.position, uTex: 0, uShadowMap: 1,
+        uShadowVP: sv, uShadowSoft: this._shadowsOn ? 1 / /** @type {any} */ (this._shadow).size : 0,
+        uShadowDark: this.shadow.darkness, uShadowOn: this._shadowsOn && m.receiveShadow !== false,
+        uBillRight: right, uBillUp: up, uSpriteNormal: m.normal || [0, 1, 0],
+        uColor: rgba(m.color || '#ffffff'), uEmissive: m.emissive || 0, uUseTex: true, uUnlit: !!m.unlit,
+        uAlphaTest: m.alphaTest,
+      });
+      m.texture.bind(0);
+      gl.disable(gl.CULL_FACE);
+      if (m.transparent || m.additive) {
+        gl.enable(gl.BLEND);
+        if (m.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      } else gl.disable(gl.BLEND);
+      gl.depthMask(m.depthWrite ?? !(m.transparent || m.additive));
+    }
+    gl.bindVertexArray(batch.mesh.vao);
+    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0, batch.count);
+    gl.bindVertexArray(null);
+    // Hand the program back to the mesh shader for following draws.
+    if (this._shadowPass) /** @type {Shader} */ (this._depth).use(); else this.shader.use();
   }
 
   /** Restore state for 2D drawing. */

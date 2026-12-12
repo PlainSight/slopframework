@@ -12,6 +12,7 @@ export { FontAtlas } from './gfx/font.js';
 export { PixelFont } from './gfx/pixelfont.js';
 export { PixelView } from './gfx/pixel.js';
 export { Renderer3D, Mesh, MeshBuilder, Camera } from './gfx/renderer3d.js';
+export { PixelImage, SpriteAtlas, SpriteBatch3D } from './gfx/sprites3d.js';
 export { mat4, vec3, clamp, lerp, smoothstep, damp, rng, DEG } from './gfx/math.js';
 export { rgba, hsl, mix, shade, alpha, packColor } from './gfx/color.js';
 

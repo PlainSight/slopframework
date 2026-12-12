@@ -1,0 +1,8 @@
+{
+  "name": "wildbound",
+  "title": "Wildbound",
+  "description": "Co-op creature-catching MOBA: up to four tamers and their critters push two lanes against four CPU Rivals. Catch 30 critters in the long grass, win gym badges, break the Beacon.",
+  "players": "1-4 co-op",
+  "port": 8206,
+  "color": "#ffd23f"
+}

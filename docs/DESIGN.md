@@ -55,7 +55,7 @@ server/            Go game-server library
   game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
   rating/          Glicko-2 ratings and leaderboards
 identity/          identity service (package) — cmd/identity is the binary
-games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood
+games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
@@ -406,6 +406,41 @@ size so menus and the game share one pixel grid.
   (1–6 or click the top bar), use the auto camera (D: the nearest hero fight),
   or roam freely (F); V switches vision between both teams and either one. The
   followed hero's panel is shown read-only, and Tab shows the scoreboard.
+
+## Wildbound
+
+* Co-op only: room kind `coop`, 1–4 people on one team against four CPU
+  Tamers (bots take any empty place on the players' side too). The lobby picks
+  a starter (`starter`, index into `STARTERS`, or random) and the host picks the
+  difficulty (Relaxed, Normal, Hard: CPU gold and xp rates and how often CPU Tamers think).
+  `StartLockstep` params are `{seed, starterPicks, difficulty}`. Results use the
+  same report agreement as the other lockstep games; there are no ratings.
+* Map (`map.js`): two lanes between the bases, each with towers and a beacon
+  (the core) behind them, a Lodge per base, neutral waystations (smaller
+  Lodges), four gyms, a shrine, and groves of long grass where wild critters
+  spawn. Rarity rises with distance from the lanes.
+* Sim (`sim.js`): integer-only, 1/128 tiles, 20 ticks/s, like Thornwood. Each
+  Tamer owns up to three party critters plus storage at a Lodge. A party
+  critter is either in its Orb (carried) or out; out, it follows its Tamer and
+  fights on its own (`auto`), or obeys an attack target and a queue of moves.
+  Critters gain xp from fights (`xpToNext(L) = 80 + 70·L`) and learn up to four
+  moves from their species list. Damage uses the move's element against the
+  target's: ×2, ×½ or ×1 (`defs.js` has the chart). A wild critter below 40%
+  health (`CATCH_HP`) can be caught; the chance depends on its health, rarity,
+  the Orb (Lure, Silver, Gold, Star) and status. Gyms hold a leader and their
+  team; beating them grants a badge (passive bonuses for the whole team).
+* Rendering (`render.js`): the Thornwood terrain and parts code, an
+  orthographic camera from the players' base, and all characters as billboards
+  through `SpriteBatch3D` (`client/src/gfx/sprites3d.js`): a `SpriteAtlas` of
+  `PixelImage`s painted in code (`art.js`: 30 critters, 12 Tamer looks with
+  walk frames, Orbs, items, badges), drawn with `Renderer3D.drawSprites`
+  (alpha-tested, so they also cast shadows). Squash, hop, lunge and flip by
+  screen direction give the sprites motion. Long grass is instanced tufts that
+  sway and part around units.
+* Controls: right-click moves or orders the selected critters; 1–3 select,
+  F/G send out or recall, Q/W/E/R queue moves, 4–9 use bag items (Orbs aim at
+  wild critters), B shop, Tab scoreboard. Spectating bot matches works like
+  Thornwood's.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

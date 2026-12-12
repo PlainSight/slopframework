@@ -1,0 +1,135 @@
+// Wildbound sim: data, determinism, commands, capture, party control, shop, full bot match.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  init, step, hash, get, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
+  K_TAMER, K_CRIT, K_TOWER, R_WILD, R_PARTY,
+} from '../../games/wildbound/client/sim.js';
+import { encode, decodeCmd, C, ORD } from '../../games/wildbound/client/cmd.js';
+import { SPECIES, MOVES, ITEMS, GYMS, T, STARTERS, matchup, EL, IT, PARTY } from '../../games/wildbound/client/defs.js';
+import { buildMap } from '../../games/wildbound/client/map.js';
+import { paintAll } from '../../games/wildbound/client/art.js';
+import { PixelImage } from '../src/gfx/sprites3d.js';
+
+const slots1 = [{ slot: 0, id: 'a', name: 'A' }];
+const cmd = (data, slot = 0) => [{ slot, data }];
+function run(s, n, cmds) { for (let i = 0; i < n && !s.over; i++) step(s, i === 0 ? cmds : []); }
+function botGame(seed, ticks) {
+  const s = init({ seed, starters: [-1], difficulty: 1 }, slots1);
+  for (const t of s.tamers) t.ctrl = -1;
+  const hashes = [];
+  for (let t = 0; t < ticks && !s.over; t++) { step(s, []); if (t % 600 === 0) hashes.push(hash(s)); }
+  return { s, hashes };
+}
+const me = (s) => get(s, s.players[0].tamer);
+
+test('wildbound: data — 30 species with 4 known moves, 14 items, 4 gyms, art for every species', () => {
+  assert.equal(SPECIES.length, 30);
+  for (const sp of SPECIES) {
+    assert.equal(sp.moves.length, 4, sp.name);
+    for (const k of sp.moves) assert.ok(MOVES[k], `${sp.name}: ${k}`);
+  }
+  assert.equal(ITEMS.length, 14);
+  assert.equal(GYMS.length, 4);
+  assert.equal(STARTERS.length, 3);
+  assert.equal(matchup(EL.EMBER, EL.LEAF), 150);
+  assert.equal(matchup(EL.LEAF, EL.EMBER), 65);
+  assert.equal(matchup(EL.PLAIN, EL.TIDE), 100);
+  const art = paintAll(PixelImage);
+  for (let i = 0; i < 30; i++) {
+    const im = art['c' + i];
+    assert.ok(im, `art c${i}`);
+    let n = 0;
+    for (let k = 3; k < im.data.length; k += 4) if (im.data[k]) n++;
+    assert.ok(n > im.w * im.h * 0.12, `c${i} has a body`);
+  }
+  for (let i = 0; i < ITEMS.length; i++) assert.ok(art['i' + i], `icon i${i}`);
+  // Lanes are walkable end to end.
+  const map = buildMap();
+  for (const L of map.lanes) assert.ok(findPath(L[0][0], L[0][1], L[L.length - 1][0], L[L.length - 1][1]), 'lane path');
+  assert.equal(map.towers.length, 8);
+});
+
+test('wildbound: commands round-trip', () => {
+  const c1 = decodeCmd(encode.cast(2, 3, 1234));
+  assert.deepEqual([c1.op, c1.member, c1.slot, c1.target], [C.CAST, 2, 3, 1234]);
+  const c2 = decodeCmd(encode.order(5, ORD.MOVE, { x: 4000, y: 9000 }));
+  assert.deepEqual([c2.op, c2.mask, c2.mode, c2.x, c2.y], [C.ORDER, 5, ORD.MOVE, 4000, 9000]);
+  const c3 = decodeCmd(encode.use(1, 77));
+  assert.deepEqual([c3.op, c3.slot, c3.on], [C.USE, 1, 77]);
+  assert.equal(decodeCmd(new Uint8Array([200])), null);
+});
+
+test('wildbound: bot matches are deterministic', () => {
+  const a = botGame(42, 6000), b = botGame(42, 6000), c = botGame(43, 6000);
+  assert.deepEqual(a.hashes, b.hashes);
+  assert.notDeepEqual(a.hashes, c.hashes);
+});
+
+test('wildbound: starters, throwing out and recalling', () => {
+  const s = init({ seed: 7, starterPicks: [1], difficulty: 1 }, slots1);
+  const tm = me(s);
+  assert.equal(tm.party.length, 1);
+  const c = get(s, tm.party[0]);
+  assert.equal(c.species, STARTERS[1]);
+  assert.equal(c.on, false);
+  run(s, 3, cmd(encode.throwOut(0, tm.x + 2 * T, tm.y - 2 * T)));
+  assert.equal(c.on, true);
+  assert.ok(Math.hypot(c.x - tm.x, c.y - tm.y) <= 7 * T + 64);
+  run(s, 40, []);
+  run(s, 3, cmd(encode.recall(0)));
+  assert.equal(c.on, false);
+  assert.ok(movesKnown(c) >= 1);
+});
+
+test('wildbound: Lodge shop — buy near a Lodge only', () => {
+  const s = init({ seed: 9, starters: [-1], difficulty: 1 }, slots1);
+  const tm = me(s);
+  assert.ok(atLodge(s, tm));
+  const gold = tm.gold;
+  run(s, 2, cmd(encode.buy(IT.POTION)));
+  const cost = ITEMS[IT.POTION].cost;
+  assert.ok(tm.gold >= gold - cost && tm.gold <= gold - cost + 4, 'paid (plus passive income)');
+  assert.equal(tm.bag.find((b) => b && b.it === IT.POTION).n, 3);
+  tm.x = 48 * T; tm.y = 48 * T;
+  assert.equal(buyError(s, tm, IT.POTION), 'Visit a Lodge to shop');
+});
+
+test('wildbound: catching a weakened wild critter', () => {
+  const s = init({ seed: 11, starters: [-1], difficulty: 1 }, slots1);
+  const tm = me(s);
+  tm.bag[0] = { it: IT.SILVER, n: 10 };
+  s.passive = [0, 1];
+  run(s, 20 * 10, []); // groves fill
+  const w = s.ents.find((e) => e.kind === K_CRIT && e.role === R_WILD && e.rarity === 0);
+  assert.ok(w, 'a wild critter spawned');
+  tm.x = w.x + 3 * T; tm.y = w.y; tm.px = tm.x; tm.py = tm.y;
+  assert.equal(catchError(s, tm, w), 'Too strong: weaken it first');
+  w.hp = Math.max(1, Math.floor(w.maxhp / 10));
+  assert.equal(catchError(s, tm, w), '');
+  assert.ok(catchChance(w, IT.SILVER) >= 80);
+  let caught = false;
+  for (let tries = 0; tries < 6 && !caught; tries++) {
+    w.hp = Math.max(1, Math.floor(w.maxhp / 10));
+    run(s, 2, cmd(encode.use(0, w.id)));
+    for (let i = 0; i < 80 && !caught; i++) { step(s, []); caught = s.events.some((e) => e.k === 'caught' && e.id === w.id); }
+    tm.x = w.x + 3 * T; tm.y = w.y;
+  }
+  assert.ok(caught, 'caught within six orbs');
+  assert.equal(tm.party.length, 2);
+  assert.equal(w.role, R_PARTY);
+  assert.equal(w.owner, tm.id);
+  assert.ok(tm.party.length <= PARTY);
+});
+
+test('wildbound: a full bot match ends with a Beacon destroyed in 20-50 minutes', () => {
+  const { s } = botGame(1, 20 * 60 * 50);
+  assert.ok(s.over, 'match over');
+  assert.ok(s.winner === 0 || s.winner === 1);
+  const min = s.tick / 20 / 60;
+  assert.ok(min > 20 && min < 50, `took ${min.toFixed(1)} min`);
+  assert.ok(s.teams[0].catches + s.teams[1].catches > 10, 'tamers caught critters');
+  assert.ok(s.ents.some((e) => e.kind === K_TOWER && !e.alive));
+  assert.deepEqual(placings(s), [s.winner === 0 ? 1 : 2]);
+  assert.ok(s.tamers.every((t) => t.kind === K_TAMER));
+});
