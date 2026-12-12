@@ -100,6 +100,78 @@ export class Heights {
 }
 
 const GRASS = [[0.36, 0.6, 0.26], [0.42, 0.66, 0.28], [0.32, 0.55, 0.24]];
+
+// Ground texture: a strip of 16×16 pixel-art tiles that multiply the
+// terrain's vertex colours (so the texture is near-grey and the colour
+// comes from the map). One tile per ground cell, picked by tileOf().
+const GT = 16;
+const TILES = 8;
+const T_GRASS = 0, T_TUFTS = 1, T_TALL = 2, T_DIRT = 3, T_STONE = 4, T_FOREST = 5, T_SAND = 6, T_CLEARING = 7;
+/** Average brightness of the texture; vertex colours are divided by it. */
+const TEX_MEAN = 0.88;
+
+/** RGBA pixels of the ground tile strip (TILES·16 × 16). */
+export function groundTexture() {
+  const W = GT * TILES, data = new Uint8Array(W * GT * 4);
+  const BASE = [0.9, 0.9, 0.9], D = [0.76, 0.8, 0.7], DD = [0.66, 0.7, 0.6], L = [1, 1, 0.95];
+  const put = (t, x, y, c) => {
+    const o = (((y & 15) * W) + t * GT + (x & 15)) * 4;
+    data[o] = c[0] * 255; data[o + 1] = c[1] * 255; data[o + 2] = c[2] * 255; data[o + 3] = 255;
+  };
+  const dot = (t, x, y, c) => { put(t, x, y, c); put(t, x + 1, y, c); put(t, x, y + 1, c); put(t, x + 1, y + 1, c); };
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
+  for (let t = 0; t < TILES; t++) for (let y = 0; y < GT; y++) for (let x = 0; x < GT; x++) put(t, x, y, BASE);
+  // Grass: square specks on a staggered lattice, with a lit pixel beside each.
+  for (const [x, y] of [[2, 1], [10, 4], [5, 8], [13, 11], [1, 13], [8, 15]]) { dot(T_GRASS, x, y, D); put(T_GRASS, x + 2, y, L); }
+  // Grass with tufts: little V-shaped blades.
+  for (const [x, y] of [[1, 2], [9, 1], [5, 7], [12, 9], [2, 12], [9, 14]]) {
+    put(T_TUFTS, x, y, D); put(T_TUFTS, x + 2, y, D); put(T_TUFTS, x + 1, y + 1, DD); put(T_TUFTS, x + 1, y - 1, L);
+  }
+  // Long grass: slanted blade dither, dark roots and bright tips.
+  for (let y = 0; y < GT; y++) for (let x = 0; x < GT; x++) {
+    const k = (x * 2 + y) % 6;
+    if (k === 0) put(T_TALL, x, y, DD); else if (k === 1 && (y & 1)) put(T_TALL, x, y, D); else if (k === 3 && !(y & 3)) put(T_TALL, x, y, L);
+  }
+  // Dirt path: pebbles (light with a shadow under) and grit.
+  for (const [x, y] of [[3, 2], [11, 5], [6, 10], [13, 13], [1, 14]]) { put(T_DIRT, x, y, L); put(T_DIRT, x + 1, y, L); put(T_DIRT, x, y + 1, D); put(T_DIRT, x + 1, y + 1, D); }
+  for (let i = 0; i < 14; i++) put(T_DIRT, (rnd() * 16) | 0, (rnd() * 16) | 0, rnd() < 0.5 ? D : L);
+  // Stone yard: large offset flagstones, thin mortar, a lit corner on each.
+  const M = [0.8, 0.8, 0.78];
+  for (let y = 0; y < GT; y++) for (let x = 0; x < GT; x++) {
+    const row = y >> 3, xo = (x + (row & 1) * 8) & 15;
+    if ((y & 7) === 7 || xo === 15) put(T_STONE, x, y, M);
+    else if ((y & 7) === 0 && xo < 3) put(T_STONE, x, y, L);
+  }
+  // Forest floor: patches of checker dither (moss and shade).
+  for (let y = 0; y < GT; y++) for (let x = 0; x < GT; x++) {
+    const blob = Math.sin(x * 0.9 + 1) + Math.sin(y * 0.8 + x * 0.3 + 2);
+    if (blob > 0.6 && ((x + y) & 1)) put(T_FOREST, x, y, D);
+    else if (blob < -1.1 && ((x + y) & 1)) put(T_FOREST, x, y, L);
+  }
+  for (const [x, y] of [[3, 3], [11, 12]]) dot(T_FOREST, x, y, DD);
+  // Sand and river bed: fine sparse grain.
+  for (let i = 0; i < 22; i++) put(T_SAND, (rnd() * 16) | 0, (rnd() * 16) | 0, rnd() < 0.6 ? D : L);
+  // Clearing: grass specks and tiny light blossoms.
+  for (const [x, y] of [[3, 2], [11, 9], [6, 13]]) { dot(T_CLEARING, x, y, D); }
+  for (const [x, y] of [[12, 3], [2, 8], [8, 6], [14, 14]]) { put(T_CLEARING, x, y, L); put(T_CLEARING, x - 1, y, L); put(T_CLEARING, x + 1, y, L); put(T_CLEARING, x, y - 1, L); put(T_CLEARING, x, y + 1, L); put(T_CLEARING, x, y, D); }
+  return { width: W, height: GT, data };
+}
+
+/** Which ground tile a cell uses (map cell coordinates; outside the map is forest). */
+function tileOf(map, x, y) {
+  if (x < 0 || y < 0 || x >= N || y >= N) return T_FOREST;
+  const i = y * N + x;
+  switch (map.kind[i]) {
+    case C_LANE: return T_DIRT;
+    case C_RIVER: return T_SAND;
+    case C_BASE: return T_STONE;
+    case C_CLEARING: return T_CLEARING;
+    case C_TALL: return T_TALL;
+  }
+  if (map.blocked[i] === B_TREE) return T_FOREST;
+  return cellNoise(x, y, 23) < 0.55 ? T_GRASS : T_TUFTS;
+}
 function cellColor(map, x, y, h) {
   const n = cellNoise(x, y, 5);
   const g = GRASS[(n * 3) | 0];
@@ -140,8 +212,12 @@ export function terrainData(H) {
     if (h < WATER) { const k = Math.min(1, (WATER - h) / 0.3); r *= 1 - k * 0.35; g *= 1 - k * 0.2; b *= 1 - k * 0.05; }
     col.set([r, g, b], (y * V + x) * 3);
   }
-  const positions = [], normals = [], colors = [];
+  const positions = [], normals = [], colors = [], uvs = [];
   const P = (x, y) => [x - MARGIN, H.v[y * V + x], y - MARGIN];
+  const gain = 1 / TEX_MEAN;
+  // UVs into this quad's tile, inset a hair so tiles never bleed.
+  let u0 = 0, qx = 0, qy = 0;
+  const E = 0.002;
   const tri = (a, b, c, ia, ib, ic) => {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -149,15 +225,18 @@ export function terrainData(H) {
     nx /= l; ny /= l; nz /= l;
     for (const [p, i] of [[a, ia], [b, ib], [c, ic]]) {
       positions.push(p[0], p[1], p[2]); normals.push(nx, ny, nz);
-      colors.push(col[i * 3], col[i * 3 + 1], col[i * 3 + 2], 1);
+      colors.push(Math.min(1, col[i * 3] * gain), Math.min(1, col[i * 3 + 1] * gain), Math.min(1, col[i * 3 + 2] * gain), 1);
+      const fu = Math.min(1 - E, Math.max(E, p[0] + MARGIN - qx)), fv = Math.min(1 - E, Math.max(E, p[2] + MARGIN - qy));
+      uvs.push((u0 + fu) / TILES, fv);
     }
   };
   for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
     const ia = y * V + x, ib = ia + 1, ic = ia + V, id = ic + 1;
     const a = P(x, y), b = P(x + 1, y), c = P(x, y + 1), d = P(x + 1, y + 1);
+    u0 = tileOf(map, x - MARGIN, y - MARGIN); qx = x; qy = y;
     // Alternate the diagonal for a less regular low-poly look.
     if ((x + y) & 1) { tri(a, c, b, ia, ic, ib); tri(b, c, d, ib, ic, id); }
     else { tri(a, c, d, ia, ic, id); tri(a, d, b, ia, id, ib); }
   }
-  return { positions, normals, colors };
+  return { positions, normals, colors, uvs };
 }

@@ -383,7 +383,8 @@ size so menus and the game share one pixel grid.
   that rise with distance from open ground, and lanes and bases stay level. The
   sim stays flat 2D, so pathing is unchanged. Ground picking ray-marches the
   height field. The sun casts shadows (`Renderer3D.enableShadows`: one depth
-  map fitted around the visible ground each frame, texel-snapped, 3×3 PCF);
+  map fitted around the visible ground each frame, texel-snapped, 3×3 PCF;
+  `strength` and `blur` options lighten and widen it);
   it stays over the camera's left shoulder for both teams.
   Trees and decor are instanced and culled per frame, and trees between
   the camera and the player's hero are cut down to stumps. Fog of war is a mesh
@@ -465,7 +466,11 @@ size so menus and the game share one pixel grid.
   trainer sends a critter out, recalls one or throws an Orb. Squash, hop and
   lunge give the sprites motion. Academies are schoolhouses with a gable roof
   and a belfry in the team colour. Long grass is instanced tufts that sway and
-  part around units.
+  part around units. The ground is textured from a strip of 16×16 pixel tiles
+  (`groundTexture` in `terrain.js`: specked grass, tufts, long-grass blades,
+  pebbly dirt, flagstones, mossy forest floor, sand, blossoms), one tile per
+  cell, multiplied over the vertex colours. Shadows are soft and light
+  (`enableShadows` with `strength` 0.7 and a wider `blur`).
 * Music (`music.js`, played by the library's `ChipMusic`): three short
   original loops — roaming (C major), long grass (A minor, sparse) and battle
   (E minor, quicker) — chosen each frame from the player's tamer: a fight

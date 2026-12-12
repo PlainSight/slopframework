@@ -87,6 +87,7 @@ uniform sampler2D uTex;
 uniform bool uShadowOn;
 uniform float uShadowSoft;   // texel size of the shadow map
 uniform float uShadowDark;   // 0 = shadows only remove direct light; 1 = also dim ambient fully
+uniform float uShadowStrength; // how much direct light a shadow removes (1 = all)
 uniform highp sampler2DShadow uShadowMap;
 out vec4 fragColor;
 float shadowAt(vec3 n) {
@@ -111,7 +112,7 @@ void main() {
     vec3 amb = mix(uGround, uSky, n.y * 0.5 + 0.5);
     if (uShadowOn) {
       float sh = shadowAt(n);
-      diff *= sh;
+      diff *= mix(1.0, sh, uShadowStrength);
       amb *= mix(1.0, sh, uShadowDark);
     }
     lit = base.rgb * (amb + uLightColor * diff);
@@ -345,8 +346,12 @@ export class Renderer3D {
     this.ambient = { sky: [0.35, 0.38, 0.45], ground: [0.12, 0.1, 0.1] };
     this.fog = { color: [0.05, 0.05, 0.08], near: 0, far: 0 };
     this.camera = null;
-    /** Shadow settings: darkness 0..1 also dims ambient light in shadow. */
-    this.shadow = { darkness: 0.45 };
+    /**
+     * Shadow settings: darkness 0..1 also dims ambient light in shadow;
+     * strength 0..1 is how much direct light a shadow blocks; blur spreads
+     * the soft edge (in shadow-map texels).
+     */
+    this.shadow = { darkness: 0.45, strength: 1, blur: 1 };
     /** @type {{fbo: WebGLFramebuffer, tex: WebGLTexture, size: number, viewProj: Float32Array, valid: boolean} | null} */
     this._shadow = null;
     this._shadowPass = false;
@@ -375,11 +380,13 @@ export class Renderer3D {
    * Turn on shadows from the directional light (a depth map of size×size).
    * Each frame, render casters between beginShadows() and endShadows()
    * before begin(); draws in that pass only write depth.
-   * @param {{size?: number, darkness?: number}} [opts]
+   * @param {{size?: number, darkness?: number, strength?: number, blur?: number}} [opts]
    */
   enableShadows(opts = {}) {
     const gl = this.gl, size = opts.size || 2048;
     if (opts.darkness !== undefined) this.shadow.darkness = opts.darkness;
+    if (opts.strength !== undefined) this.shadow.strength = opts.strength;
+    if (opts.blur !== undefined) this.shadow.blur = opts.blur;
     if (this._shadow && this._shadow.size === size) return this;
     const tex = this._depthTexture(size);
     const fbo = /** @type {WebGLFramebuffer} */ (gl.createFramebuffer());
@@ -452,7 +459,8 @@ export class Renderer3D {
       uSky: this.ambient.sky, uGround: this.ambient.ground, uFogColor: this.fog.color,
       uFog: [this.fog.near, this.fog.far], uCamPos: camera.position, uTex: 0,
       uShadowMap: 1, uShadowVP: sh ? sh.viewProj : IDENTITY, uShadowOn: !!sh,
-      uShadowSoft: sh ? 1 / sh.size : 0, uShadowDark: this.shadow.darkness,
+      uShadowSoft: sh ? this.shadow.blur / sh.size : 0, uShadowDark: this.shadow.darkness,
+      uShadowStrength: this.shadow.strength,
     });
     this._shadowsOn = !!sh;
     if (sh) sh.valid = false; // the next frame needs a fresh shadow pass
@@ -559,8 +567,8 @@ export class Renderer3D {
         uViewProj: camera.viewProj, uLightDir: this.light.dir, uLightColor: this.light.color,
         uSky: this.ambient.sky, uGround: this.ambient.ground, uFogColor: this.fog.color,
         uFog: [this.fog.near, this.fog.far], uCamPos: camera.position, uTex: 0, uShadowMap: 1,
-        uShadowVP: sv, uShadowSoft: this._shadowsOn ? 1 / /** @type {any} */ (this._shadow).size : 0,
-        uShadowDark: this.shadow.darkness, uShadowOn: this._shadowsOn && m.receiveShadow !== false,
+        uShadowVP: sv, uShadowSoft: this._shadowsOn ? this.shadow.blur / /** @type {any} */ (this._shadow).size : 0,
+        uShadowDark: this.shadow.darkness, uShadowStrength: this.shadow.strength, uShadowOn: this._shadowsOn && m.receiveShadow !== false,
         uBillRight: right, uBillUp: up, uSpriteNormal: m.normal || [0, 1, 0],
         uColor: rgba(m.color || '#ffffff'), uEmissive: m.emissive || 0, uUseTex: true, uUnlit: !!m.unlit,
         uAlphaTest: m.alphaTest,

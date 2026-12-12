@@ -3,10 +3,10 @@
 // SpriteAtlas → SpriteBatch3D) standing in the 3D world, casting shadows.
 // Buildings, projectiles and effects are low-poly parts (parts.js); long grass
 // and trees are instanced meshes; fog of war is a dark sheet over the ground.
-import { Mesh, MeshBuilder, Camera, PixelImage, SpriteAtlas, SpriteBatch3D } from '../lib/slop/index.js';
+import { Mesh, MeshBuilder, Camera, PixelImage, SpriteAtlas, SpriteBatch3D, Texture } from '../lib/slop/index.js';
 import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, ACADEMY, SPECIES, LOOKS } from './defs.js';
 import { buildMap, cellNoise, C_RIVER, C_CLEARING, C_TALL, B_TREE } from './map.js';
-import { Heights, terrainData, MARGIN, WATER } from './terrain.js';
+import { Heights, terrainData, groundTexture, MARGIN, WATER } from './terrain.js';
 import { K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL } from './sim.js';
 import { PartBatch } from './parts.js';
 import { paintAll } from './art.js';
@@ -201,6 +201,7 @@ export class Scene {
     this.map = buildMap();
     this.H = new Heights(this.map);
     this.terrain = new Mesh(gl, terrainData(this.H));
+    this.groundTex = new Texture(gl, groundTexture(), { filter: 'nearest', mipmaps: true });
     {
       const wb = new MeshBuilder(), c = '#4aaee0';
       for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
@@ -350,7 +351,7 @@ export class Scene {
     const { fog, now } = o;
     this.fxTime = now;
     view.heightAt = (x, z) => this.H.at(x, z);
-    if (!this.shadowsReady) { r3d.enableShadows({ size: 2048, darkness: 0.5 }); this.shadowsReady = true; }
+    if (!this.shadowsReady) { r3d.enableShadows({ size: 2048, darkness: 0.25, strength: 0.7, blur: 1.8 }); this.shadowsReady = true; }
     const [fx, fz] = view.fwd, [rx, rz] = view.right;
     const lx = fx * 0.3 + rx * 0.62, lz = fz * 0.3 + rz * 0.62, ll = Math.hypot(lx, 1, lz);
     r3d.light.dir = [lx / ll, -1 / ll, lz / ll];
@@ -379,7 +380,7 @@ export class Scene {
     r3d.endShadows();
 
     r3d.begin(view.cam, aspect);
-    r3d.draw(this.terrain, undefined, {});
+    r3d.draw(this.terrain, undefined, { texture: this.groundTex });
     r3d.draw(this.skirt, undefined, { cull: false });
     const wm = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, Math.sin(now * 0.8) * 0.012, 0, 1]);
     r3d.draw(this.water, wm, { color: [1, 1, 1, 0.6], transparent: true, emissive: 0.1 });
