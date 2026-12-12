@@ -232,3 +232,19 @@ test('lockstep: a pause freezes everyone; a rejoining player fast-forwards and p
   assert.equal(a.sim.hash(a.state), b.sim.hash(b.state));
   assert.equal(a.stats.stalls, 0, 'no stalls counted around the pause');
 });
+
+test('lockstep: an observer joining before any command (empty log) still follows new turns', () => {
+  now = 0;
+  const c = new FakeClient(new Link(0, 0, () => 0), 0);
+  const start = { startAt: 0, turnRate: 10, slots: [{ slot: 0 }, { slot: 1 }], params: {}, slot: -1, log: '', logTurns: 23 };
+  const s = new LockstepSession(c, toySim, start, { ticksPerTurn: 2 });
+  assert.equal(s.known, 23, 'turns 0..22 are known (all empty)');
+  const w = new BinaryWriter(16);
+  w.u8(OP.LS_TURN).u32(23).u8(1).u8(0).varu(1).bytes(Uint8Array.of(5));
+  c.receive(w.finish());
+  assert.equal(s.known, 24);
+  now = 10000;
+  s.update();
+  assert.ok(s.tick >= 48, `sim advanced (${s.tick})`);
+  assert.equal(s.state.tot[0], 5);
+});

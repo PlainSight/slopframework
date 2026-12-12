@@ -298,8 +298,9 @@ export class Scene {
   /**
    * Render the world.
    * @param {any} s sim state @param {View} view
-   * @param {{fog: Fog, alpha: number, tick: number, now: number, dt: number, sel: number, hover: number, myHero: number,
+   * @param {{fog: Fog, alpha: number, tick: number, now: number, dt: number, sel: number, hover: number, myHero: number, spectator?: boolean,
    *   targeting?: {x: number, y: number, r: number, color: number[]}|null, range?: number,
+   *   marks?: {x: number, z: number, unit?: boolean}[]|null,
    *   aimLine?: {x: number, z: number, dx: number, dz: number, len: number, width: number, color: number[]}|null}} o
    * @param {import('../lib/slop/index.js').Renderer3D} r3d
    */
@@ -590,6 +591,13 @@ export class Scene {
       const t = o.targeting, c = t.color;
       this.glow.push('ring', t.x, this.gy(t.x, t.y) + 0.08, t.y, t.r * 2, 1, t.r * 2, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 1, 0, 0, 0, 1);
     }
+    if (o.marks) for (const m of o.marks) {
+      // Tutorial goal: a pulsing ring with a beam of light.
+      const g = this.gy(m.x, m.z), k = 0.5 + 0.5 * Math.sin(now * 5), r = m.unit ? 1.6 : 2.2;
+      this.glow.push('ring', m.x, g + 0.06, m.z, r + k * 0.4, 1, r + k * 0.4, 0.9, 0.75, 0.2, 1, 0, 0, 0, 1);
+      this.glow.push('ring', m.x, g + 0.07, m.z, r * 0.6, 1, r * 0.6, 0.6, 0.5, 0.12, 1, 0, 0, 0, 1);
+      if (!m.unit) this.glow.push('cyl', m.x, g + 1.5, m.z, 0.22, 3, 0.22, 0.35, 0.3, 0.08, 0.5, 0, 0, 0, 1);
+    }
     if (o.aimLine) {
       // Skill-shot aim: a strip along the ground from the hero to its full range.
       const a = o.aimLine, c = a.color, n = Math.max(1, Math.round(a.len / 0.4)), yaw = Math.atan2(a.dx, a.dz);
@@ -599,9 +607,9 @@ export class Scene {
         this.glow.push('box', x, this.H.at(x, z) + 0.07, z, a.width * 2, 0.02, (a.len / n) * 0.92, c[0] * k, c[1] * k, c[2] * k, 1, 0, yaw, 0, 1);
       }
     }
-    // Tower range when the local hero is close.
+    // Tower range when the local hero is close (players only).
     const me = s.byId.get(o.myHero);
-    if (me && me.alive) for (const e of s.ents) {
+    if (me && me.alive && !o.spectator) for (const e of s.ents) {
       if (!e.alive || e.kind !== K_TOWER || e.team === me.team) continue;
       const d = Math.hypot(e.x - me.x, e.y - me.y);
       if (d > TOWER.range + 3 * T) continue;

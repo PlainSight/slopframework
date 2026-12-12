@@ -49,6 +49,8 @@ export function init(params, slots) {
     heroes: [], players: [], teams: [{ kills: 0, towers: 0 }, { kills: 0, towers: 0 }],
     camps: map.camps.map((c) => ({ id: c.id, alive: 0, respawnAt: FIRST_WAVE })),
     waveAt: FIRST_WAVE, wave: 0, pushLane: [1, 1],
+    // Teams whose bots stay home (the tutorial holds the enemy back until it is ready).
+    passive: [],
   };
   // Players onto teams (at most three each).
   const count = [0, 0];
@@ -93,6 +95,7 @@ export function init(params, slots) {
     const e = addEnt(s, { kind: K_FOUNTAIN, type: 0, team: t, x, y, radius: 100 });
     e.maxhp = e.hp = 1; e.dmg = FOUNTAIN.dmg;
   });
+  if (p.tutorial && s.players[0]) s.passive = [1 - s.players[0].team];
   computeInvul(s);
   return s;
 }
@@ -1416,7 +1419,7 @@ export function step(s, cmds) {
     if (!s.heroes.some((h) => h.alive && dist2(h, camp) < 6 * T * 6 * T)) spawnCamp(s, c);
   }
   if (s.tick % (30 * S) === 0) choosePushLanes(s);
-  for (const h of s.heroes) if (h.ctrl < 0 && (s.tick + h.hero) % 4 === 0) botThink(s, h);
+  for (const h of s.heroes) if (h.ctrl < 0 && (s.tick + h.hero) % 4 === 0 && !s.passive.includes(h.team)) botThink(s, h);
   for (const e of s.ents) stepStatus(s, e);
   for (let i = 0; i < s.ents.length; i++) {
     const e = s.ents[i];

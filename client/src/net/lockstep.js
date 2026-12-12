@@ -90,8 +90,10 @@ export class LockstepSession extends Emitter {
     /** Turns replayed from the log (no hashes are sent for them). */
     this.replayTurns = start.logTurns || 0;
     // A player (not an observer) starting from a log is rejoining: say when caught up.
-    this._readyPending = !!start.log && start.slot >= 0;
-    if (start.log) this._loadLog(start.log, start.logTurns || 0);
+    // (The log can be an empty string when no one has sent a command yet: its turn count still counts.)
+    const fromLog = start.log != null || start.logTurns != null;
+    this._readyPending = fromLog && start.slot >= 0;
+    if (fromLog) this._loadLog(start.log || '', start.logTurns || 0);
 
     this._offTurn = client.onOp(OP.LS_TURN, (d) => this._onTurn(d));
     this._offPause = client.on('ls.pause', (/** @type {LockstepPause} */ p) => { this.paused = p; this.resumeAt = 0; this.emit('pause', p); });

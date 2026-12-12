@@ -1,6 +1,7 @@
-// Thornwood client: menus, hero pick, skirmish vs bots, online 1v1/2v2/3v3
-// over the lockstep relay (bots fill the empty places, inside the sim), the
-// isometric 3D view and the MOBA interface (abilities, items, shop, minimap).
+// Thornwood client: menus, hero pick, skirmish vs bots, a guided tutorial,
+// online 1v1/2v2/3v3 over the lockstep relay (bots fill the empty places,
+// inside the sim), spectating (online matches or bots offline), the isometric
+// 3D view and the MOBA interface (abilities, items, shop, minimap).
 import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture,
   createTheme, defaultTheme,
@@ -16,6 +17,7 @@ import {
 } from './defs.js';
 import { buildMap, C_LANE, C_RIVER, C_BASE, B_TREE } from './map.js';
 import { View, Fog, Scene, CAST_COLORS } from './render.js';
+import { Tutorial, TUTORIAL_HERO } from './tutorial.js';
 
 const theme = createTheme(defaultTheme, {
   font: '"Segoe UI", system-ui, sans-serif',
@@ -75,7 +77,7 @@ client.on('rejoinfailed', (e) => { if (G && G.disconnected) { endGame(); screen 
 client.on('room', (r) => {
   if (r) return;
   if (screen === 'lobby') screen = 'menu';
-  if (!G || G.kind === 'cpu' || G.kind === 'attract') return;
+  if (!G || isOffline(G) || G.kind === 'attract') return;
   if (!client.connected && G.kind === 'online' && !G.sess.ended && !G.sess.state.over) { G.disconnected = true; return; }
   endGame();
 });
@@ -110,6 +112,10 @@ function newGame(kind, sess, slot, names) {
     msgs: [], markers: [], shop: false, menu: false, lock: false, pan: null,
     ended: false, reported: false, result: null, seenOver: false, fogAt: -1, minimap: null,
     lastLevel: 1, watchTeam: -1,
+    anchors: {},            // HUD rectangles by name, for the tutorial's pointers
+    follow: 0,              // spectators: hero id the camera follows (0 = none)
+    director: slot < 0,     // spectators: the camera finds the action by itself
+    tut: null,              // Tutorial, in tutorial matches
   };
   g.view.team = g.team;
   const h = heroOf(g);
@@ -134,6 +140,31 @@ function startCPU() {
   const sess = new LocalLockstep(thornwoodSim, { params, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   endGame();
   G = newGame('cpu', sess, 0, [me]);
+  screen = 'game';
+}
+
+/** Guided tutorial: you play Ashfeather; enemy heroes stay home until the tutorial lets them out. */
+function startTutorial() {
+  const seed = (Math.random() * 2 ** 32) >>> 0;
+  const me = id.account ? id.account.name : 'You';
+  const slots = [{ slot: 0, id: 'me', name: me }];
+  const params = { seed, picks: [TUTORIAL_HERO], teams: [0], mode: 'tutorial', tutorial: true };
+  const sess = new LocalLockstep(thornwoodSim, { params, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  endGame();
+  G = newGame('tutorial', sess, 0, [me]);
+  G.tut = new Tutorial(G, heroOf);
+  screen = 'game';
+}
+
+/** Spectate a bots-only match offline, with speed controls. */
+function startSpectate() {
+  const seed = (Math.random() * 2 ** 32) >>> 0;
+  const slots = [{ slot: 0, id: 'p0', name: 'Bot' }];
+  const sess = new LocalLockstep(thornwoodSim, { params: { seed, picks: [-1], teams: [0] }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  for (const h of sess.state.heroes) h.ctrl = -1;
+  endGame();
+  G = newGame('spectate', sess, -1, []);
+  G.view.x = 48; G.view.z = 48;
   screen = 'game';
 }
 
@@ -185,15 +216,17 @@ function onTick(g) {
         const v = s.byId.get(ev.victim), k = s.byId.get(ev.killer);
         if (!v) break;
         const ally = v.team === g.team;
-        pushMsg(k ? `${heroName(g, k)} slew ${heroName(g, v)}` : `${heroName(g, v)} was slain`, ally ? '#ff8a8a' : '#8affb0');
+        const col = g.slot < 0 ? (k ? TEAM_COLORS[k.team] : '#cccccc') : ally ? '#ff8a8a' : '#8affb0';
+        pushMsg(k ? `${heroName(g, k)} slew ${heroName(g, v)}` : `${heroName(g, v)} was slain`, col);
         if (me && v.id === me.id) sfx.die();
         break;
       }
       case 'tower':
-        pushMsg(`${ev.team === g.team ? 'Our' : 'An enemy'} tower has fallen (${['top', 'mid', 'bot'][ev.lane]}, tier ${ev.tier})`, ev.team === g.team ? '#ff8a8a' : '#8affb0');
+        if (g.slot < 0) pushMsg(`A ${TEAM_NAMES[ev.team]} tower has fallen (${['top', 'mid', 'bot'][ev.lane]}, tier ${ev.tier})`, TEAM_COLORS[1 - ev.team]);
+        else pushMsg(`${ev.team === g.team ? 'Our' : 'An enemy'} tower has fallen (${['top', 'mid', 'bot'][ev.lane]}, tier ${ev.tier})`, ev.team === g.team ? '#ff8a8a' : '#8affb0');
         sfx.tower();
         break;
-      case 'msg': if (ev.text === 'dragon') pushMsg(ev.team === g.team ? 'Our team slew the Moss Dragon!' : 'The enemy slew the Moss Dragon', '#c9f27a'); break;
+      case 'msg': if (ev.text === 'dragon') pushMsg(g.slot < 0 ? `${TEAM_NAMES[ev.team]} slew a Moss Dragon` : ev.team === g.team ? 'Our team slew the Moss Dragon!' : 'The enemy slew the Moss Dragon', '#c9f27a'); break;
       case 'left': pushMsg(`${g.names[ev.slot] || 'A player'} left — a bot takes over`, '#cccccc'); break;
     }
   }
@@ -207,6 +240,10 @@ function pushMsg(text, color = '#ffffff') {
 }
 
 const heroOf = (g) => (g.slot >= 0 ? g.sess.state.byId.get(g.hero) : null);
+/** Matches that run locally (no server): skirmish, tutorial, watching bots. */
+const isOffline = (g) => g.kind === 'cpu' || g.kind === 'tutorial' || g.kind === 'spectate';
+/** The hero whose panel is shown: ours, or the one a spectator follows. */
+const shownHero = (g) => heroOf(g) || (g.slot < 0 && g.follow ? g.sess.state.byId.get(g.follow) : null);
 const onScreen = (g, x, y) => { const [sx, sy] = g.view.screenAt(x / T, 0, y / T); return sx > -40 && sy > -40 && sx < g.view.w + 40 && sy < g.view.h + 40; };
 const viewerTeam = (g) => (g.slot >= 0 ? g.team : g.watchTeam);
 function send(g, data) {
@@ -248,12 +285,13 @@ function gameInput(g, dt, hud) {
   const ctrl = input.isDown('ControlLeft') || input.isDown('ControlRight') || input.isDown('MetaLeft');
   const me = heroOf(g);
   // Camera.
-  const speed = 900 * dt;
+  const speed = 900 * dt, x0 = v.x, z0 = v.z;
   if (input.isDown('ArrowLeft')) v.pan(-speed, 0);
   if (input.isDown('ArrowRight')) v.pan(speed, 0);
   if (input.isDown('ArrowUp')) v.pan(0, -speed);
   if (input.isDown('ArrowDown')) v.pan(0, speed);
-  if (p.active && p.type === 'mouse' && document.hasFocus() && !g.pan && !g.lock) {
+  // Edge panning (not while a spectator's camera is following someone: drag, arrows or F free it).
+  if (p.active && p.type === 'mouse' && document.hasFocus() && !g.pan && !g.lock && !(g.slot < 0 && (g.follow || g.director))) {
     const e = 6;
     if (p.x <= e) v.pan(-speed, 0); if (p.x >= v.w - e) v.pan(speed, 0);
     if (p.y <= e) v.pan(0, -speed); if (p.y >= v.h - e) v.pan(0, speed);
@@ -263,10 +301,14 @@ function gameInput(g, dt, hud) {
     if (!input.isDown('Mouse1')) g.pan = null;
     else { v.pan(g.pan.x - p.x, g.pan.y - p.y); g.pan = { x: p.x, y: p.y }; }
   }
+  const panned = v.x !== x0 || v.z !== z0;
   if (p.wheel && !hud.hit(p.x, p.y)) v.zoom = Math.max(5, Math.min(14, v.zoom * (p.wheel > 0 ? 1.1 : 0.9)));
-  if (input.pressed('KeyY')) { g.lock = !g.lock; pushMsg(g.lock ? 'Camera locked to your hero (Y)' : 'Camera unlocked (Y)', '#cccccc'); }
-  if (input.isDown('Space') || g.lock) centerOnHero(g);
-  if (g.slot < 0 && input.pressed('Tab')) g.watchTeam = g.watchTeam >= 1 ? -1 : g.watchTeam + 1;
+  if (g.tut) g.tutKeys = { space: input.isDown('Space'), y: input.pressed('KeyY'), pan: panned || !!p.wheel };
+  if (g.slot < 0) spectatorInput(g, panned);
+  else {
+    if (input.pressed('KeyY')) { g.lock = !g.lock; pushMsg(g.lock ? 'Camera locked to your hero (Y)' : 'Camera unlocked (Y)', '#cccccc'); }
+    if (input.isDown('Space') || g.lock) centerOnHero(g);
+  }
   v.clamp();
   if (input.pressed('KeyB')) g.shop = !g.shop;
   if (input.pressed('Escape')) {
@@ -303,6 +345,48 @@ function gameInput(g, dt, hud) {
     if (t) { send(g, encode.attack(t.id)); g.markers.push({ x: t.x, y: t.y, t: app.time, c: [1, 0.3, 0.3] }); }
     else { send(g, encode.move(wx, wy)); g.markers.push({ x: wx, y: wy, t: app.time, c: [0.5, 1, 0.5] }); }
   }
+}
+
+const HERO_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'];
+const SPEEDS = [1, 2, 4, 8];
+
+/** Spectator controls: follow a hero, auto camera, vision, and (offline) pause and speed. */
+function spectatorInput(g, panned) {
+  const s = g.sess.state;
+  if (panned) { g.follow = 0; g.director = false; }
+  HERO_KEYS.forEach((k, i) => { if (input.pressed(k)) followHero(g, s.heroes[i]); });
+  if (input.pressed('KeyF')) { g.follow = 0; g.director = false; }
+  if (input.pressed('KeyD')) { g.director = !g.director; if (g.director) g.follow = 0; }
+  if (input.pressed('KeyV')) g.watchTeam = g.watchTeam >= 1 ? -1 : g.watchTeam + 1;
+  if (input.isDown('Space') && g.follow) { const h = s.byId.get(g.follow); if (h) { g.view.x = h.x / T; g.view.z = h.y / T; } }
+  if (g.kind === 'spectate') {
+    if (input.pressed('KeyP')) g.sess.paused = !g.sess.paused;
+    const i = SPEEDS.indexOf(g.sess.speed);
+    if (input.pressed('Equal') || input.pressed('NumpadAdd')) g.sess.speed = SPEEDS[Math.min(SPEEDS.length - 1, i + 1)];
+    if (input.pressed('Minus') || input.pressed('NumpadSubtract')) g.sess.speed = SPEEDS[Math.max(0, i - 1)];
+  }
+}
+function followHero(g, h) {
+  if (!h) return;
+  g.follow = g.follow === h.id ? 0 : h.id;
+  g.director = false;
+  if (g.follow) { g.view.x = h.x / T; g.view.z = h.y / T; }
+}
+
+/** Spectator camera: glide after the followed hero, or (director) after the nearest hero fight. */
+function spectatorCamera(g, dt) {
+  const s = g.sess.state, v = g.view;
+  let tx = null, tz = null;
+  const f = g.follow && s.byId.get(g.follow);
+  if (f) { tx = (f.px + (f.x - f.px) * g.sess.alpha) / T; tz = (f.py + (f.y - f.py) * g.sess.alpha) / T; }
+  else if (g.director) {
+    let best = null, bd = Infinity;
+    for (const a of s.heroes) for (const b of s.heroes) if (a.alive && b.alive && a.team !== b.team) { const d = Math.hypot(a.x - b.x, a.y - b.y); if (d < bd) { bd = d; best = [(a.x + b.x) / 2, (a.y + b.y) / 2]; } }
+    if (best) { tx = best[0] / T; tz = best[1] / T; }
+  }
+  if (tx === null) return;
+  const k = f ? Math.min(1, dt * 8) : Math.min(1, dt * 0.8);
+  v.x += (tx - v.x) * k; v.z += (tz - v.z) * k;
 }
 
 function beginCast(g, me, slot) {
@@ -402,6 +486,7 @@ function heroBadge(b, type, x, y, r, team, dead) {
 function drawHUD(g, width, height) {
   const b = app.batch, s = g.sess.state, p = input.pointer, me = heroOf(g);
   const rects = [];
+  g.anchors = {};
   const hit = (x, y, w, h) => { rects.push({ x, y, w, h }); return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; };
   // Top bar: score, time, heroes.
   const tw = 560, tx = width / 2 - tw / 2;
@@ -415,19 +500,38 @@ function drawHUD(g, width, height) {
     const side = h.team === myT ? -1 : 1, k = h.hero % 3;
     const hx = width / 2 + side * (90 + k * 50), hy = 22;
     heroBadge(b, h.type, hx, hy, 16, h.team, !h.alive);
+    if (g.slot < 0) {
+      // Spectators: click a badge (or press 1-6) to follow that hero.
+      if (h.id === g.follow) b.ring(hx, hy, 19, '#ffd23f', 2.5);
+      b.text(String(h.hero + 1), hx - 13, hy - 20, { size: 10, weight: 800, color: '#ffffff88' });
+      if (hit(hx - 18, hy - 18, 36, 36) && input.pressed('Mouse0')) followHero(g, h);
+    }
     b.text(String(h.level), hx + 12, hy + 4, { size: 11, weight: 800, color: '#ffd23f' });
     if (!h.alive) b.text(String(Math.ceil((h.respawnAt - s.tick) / TICK_RATE)), hx, hy - 8, { size: 14, weight: 900, align: 'center', color: '#ff8a8a' });
+  }
+  if (g.slot < 0) {
+    // Spectators see both teams' net worth (gold plus items).
+    const worth = [0, 1].map((t) => s.heroes.filter((h) => h.team === t).reduce((a, h) => a + h.gold + h.items.reduce((c, it) => c + (it >= 0 ? itemPrice(it) : 0), 0), 0));
+    const lead = worth[0] - worth[1], k = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    b.rect(width / 2 - 120, 46, 240, 20, '#0c140dcc', 6);
+    b.text(k(worth[0]), width / 2 - 110, 49, { size: 12, weight: 700, color: TEAM_COLORS[0] });
+    b.text(k(worth[1]), width / 2 + 110, 49, { size: 12, weight: 700, align: 'right', color: TEAM_COLORS[1] });
+    b.text(lead === 0 ? 'even' : `${TEAM_NAMES[lead > 0 ? 0 : 1]} +${k(Math.abs(lead))}`, width / 2, 49, { size: 12, weight: 700, align: 'center', color: '#ffe680' });
   }
   // Minimap.
   const mm = Math.min(200, Math.round(height * 0.26)), mx = 10, my = height - mm - 10;
   drawMinimap(g, b, mx, my, mm);
+  g.anchors.minimap = { x: mx, y: my, w: mm, h: mm };
   if (hit(mx, my, mm, mm)) {
     const [u, w] = [(p.x - mx) / mm, (p.y - my) / mm];
-    const wx = (g.team === 1 ? 1 - u : u) * MAP, wy = (g.team === 1 ? 1 - w : w) * MAP;
-    if (input.isDown('Mouse0') && !g.aim) { g.view.x = wx; g.view.z = wy; }
+    const flip = g.team === 1 && g.slot >= 0;
+    const wx = (flip ? 1 - u : u) * MAP, wy = (flip ? 1 - w : w) * MAP;
+    if (input.isDown('Mouse0') && !g.aim) { g.view.x = wx; g.view.z = wy; if (g.slot < 0) { g.follow = 0; g.director = false; } }
     if (input.pressed('Mouse2') && me) { send(g, encode.move(wx * T, wy * T)); }
   }
-  if (me) drawHeroPanel(g, b, me, width, height, hit);
+  const shown = shownHero(g);
+  if (shown) drawHeroPanel(g, b, shown, width, height, hit, !me);
+  if (g.slot < 0) drawSpectatorBar(g, b, width, hit);
   if (g.shop && me) drawShop(g, b, me, width, height, hit);
   // Selected unit (not ours).
   const sel = s.byId.get(g.sel);
@@ -444,8 +548,38 @@ function drawHUD(g, width, height) {
   g.msgs = g.msgs.filter((m) => app.time - m.t < 5);
   g.msgs.forEach((m, i) => b.text(m.text, width / 2, 70 + i * 22, { size: 16, weight: 700, align: 'center', color: m.color }));
   // Scoreboard.
-  if (input.isDown('Tab') && g.slot >= 0) drawScoreboard(g, b, width, height);
+  if (input.isDown('Tab')) drawScoreboard(g, b, width, height);
   return { hit: (x, y) => rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) };
+}
+
+/** Spectator controls, top left: vision, camera, and (offline) pause and speed. */
+function drawSpectatorBar(g, b, width, hit) {
+  const p = input.pointer, x = 10, y = 10, w = 300;
+  const offline = g.kind === 'spectate';
+  const h = offline ? 108 : 78;
+  b.rect(x, y, w, h, '#0c140de6', 8);
+  b.rectOutline(x, y, w, h, '#7ed95744', 1, 8);
+  hit(x, y, w, h);
+  b.text('SPECTATING', x + 12, y + 8, { size: 12, weight: 900, color: '#ffd23f' });
+  b.text('Tab: scores · 1-6: follow', x + w - 12, y + 9, { size: 11, align: 'right', color: '#8a9a80' });
+  const chip = (cx, cy, cw, label, on) => {
+    const over = hit(cx, cy, cw, 24);
+    b.rect(cx, cy, cw, 24, on ? '#3f8a4f' : over ? '#2b3b2e' : '#1f2b21', 5);
+    b.text(label, cx + cw / 2, cy + 5, { size: 12, weight: 700, align: 'center', color: '#e8f5d0' });
+    return over && input.pressed('Mouse0');
+  };
+  const vision = g.watchTeam < 0 ? 'Both teams' : TEAM_NAMES[g.watchTeam];
+  if (chip(x + 10, y + 28, 136, `Vision: ${vision} [V]`, false)) g.watchTeam = g.watchTeam >= 1 ? -1 : g.watchTeam + 1;
+  const f = g.follow && g.sess.state.byId.get(g.follow);
+  const cam = f ? `Following ${HEROES[f.type].name}` : g.director ? 'Auto camera [D]' : 'Free camera [D]';
+  if (chip(x + 154, y + 28, 136, cam, g.director || !!f)) { if (f) { g.follow = 0; g.director = true; } else g.director = !g.director; }
+  b.text(f ? 'F: free camera · Space: centre' : 'Drag / edges / arrows to look around', x + 12, y + 58, { size: 11, color: '#8a9a80' });
+  if (offline) {
+    const sess = g.sess;
+    if (chip(x + 10, y + 76, 70, sess.paused ? 'Play [P]' : 'Pause [P]', !!sess.paused)) sess.paused = !sess.paused;
+    SPEEDS.forEach((sp, i) => { if (chip(x + 88 + i * 50, y + 76, 44, `${sp}x`, sess.speed === sp)) sess.speed = sp; });
+  }
+  void p; void width;
 }
 
 function unitName(g, e) {
@@ -457,12 +591,15 @@ function unitName(g, e) {
   return 'Fountain';
 }
 
-function drawHeroPanel(g, b, me, width, height, hit) {
+/** The hero panel; read-only (no buttons) when a spectator looks at someone else's hero. */
+function drawHeroPanel(g, b, me, width, height, hit, readOnly = false) {
   const s = g.sess.state, p = input.pointer, d = HEROES[me.type];
   const pw = 600, ph = 132, px = width / 2 - pw / 2, py = height - ph - 6;
   b.rect(px, py, pw, ph, '#0c140df0', 10);
-  b.rectOutline(px, py, pw, ph, '#7ed95744', 1, 10);
+  b.rectOutline(px, py, pw, ph, readOnly ? TEAM_COLORS[me.team] + '88' : '#7ed95744', 1, 10);
   hit(px, py, pw, ph);
+  g.anchors.portrait = { x: px + 14, y: py + 12, w: 76, h: 100 };
+  if (readOnly) b.text(heroName(g, me), px + pw / 2, py - 20, { size: 14, weight: 800, align: 'center', color: TEAM_COLORS[me.team] });
   // Portrait, level and XP ring.
   heroBadge(b, me.type, px + 52, py + 50, 34, me.team, !me.alive);
   const xp0 = XP_LEVELS[me.level - 1], xp1 = XP_LEVELS[Math.min(MAX_LEVEL - 1, me.level)];
@@ -489,10 +626,12 @@ function drawHeroPanel(g, b, me, width, height, hit) {
     b.text(KEYS[i], x + 5, y + 3, { size: 12, weight: 900, color: '#ffd23f' });
     if (lvl) b.text(String(ab.mana[lvl - 1]), x + bs - 4, y + bs - 15, { size: 11, align: 'right', color: '#8fc2ff' });
     for (let k = 0; k < 3; k++) b.rect(x + 8 + k * 15, y + bs + 4, 12, 4, k < lvl ? '#ffd23f' : '#333a33', 2);
+    g.anchors[`ability${i}`] = { x, y, w: bs, h: bs };
     const hov = hit(x, y, bs, bs + 10);
-    if (hov) { tip = { i, x }; if (input.pressed('Mouse0')) beginCast(g, me, i); }
-    if (canLevel(me, i)) {
+    if (hov) { tip = { i, x }; if (input.pressed('Mouse0') && !readOnly) beginCast(g, me, i); }
+    if (canLevel(me, i) && !readOnly) {
       const lx = x + bs / 2 - 11, ly = y - 26;
+      g.anchors[`plus${i}`] = { x: lx, y: ly, w: 22, h: 22 };
       const lh = hit(lx, ly, 22, 22);
       b.rect(lx, ly, 22, 22, lh ? '#ffe680' : '#ffd23f', 11);
       b.text('+', lx + 11, ly + 1, { size: 18, weight: 900, align: 'center', color: '#1a2419' });
@@ -510,6 +649,7 @@ function drawHeroPanel(g, b, me, width, height, hit) {
   b.text(`${me.mana} / ${me.st.mana}`, bx + bw / 2, by + 18, { size: 11, weight: 700, align: 'center', color: '#ffffff' });
   // Items 2×2 + gold + shop button.
   const isz = 42, ix = px + pw - 2 * (isz + 6) - 12, iy = py + 12;
+  g.anchors.items = { x: ix, y: iy, w: 2 * isz + 6, h: 2 * isz + 6 };
   let itemTip = null;
   for (let k = 0; k < 4; k++) {
     const x = ix + (k % 2) * (isz + 6), y = iy + Math.floor(k / 2) * (isz + 6);
@@ -517,19 +657,22 @@ function drawHeroPanel(g, b, me, width, height, hit) {
     if (it >= 0) itemIcon(b, it, x, y, isz); else b.rect(x, y, isz, isz, '#141a14', 5);
     b.rectOutline(x, y, isz, isz, '#7ed95733', 1, 5);
     if (hit(x, y, isz, isz) && it >= 0) {
-      itemTip = { it, x, sell: true };
-      if (input.pressed('Mouse2')) { if (atShop(s, me)) { send(g, encode.sell(k)); sfx.click(); } else pushMsg('Sell items at your fountain', '#ff6b6b'); }
+      itemTip = { it, x, sell: !readOnly };
+      if (input.pressed('Mouse2') && !readOnly) { if (atShop(s, me)) { send(g, encode.sell(k)); sfx.click(); } else pushMsg('Sell items at your fountain', '#ff6b6b'); }
     }
   }
   b.circle(ix + 8, py + 112, 6, '#ffd23f');
   b.text(String(me.gold), ix + 18, py + 104, { size: 15, weight: 800, color: '#ffe680' });
   const sx = ix + isz + 10, sy = py + 102, sw = isz + 2;
-  const sh = hit(sx, sy, sw, 22);
-  b.rect(sx, sy, sw, 22, g.shop ? '#3f8a4f' : sh ? '#2b3b2e' : '#1f2b21', 5);
-  b.text('Shop', sx + sw / 2, sy + 4, { size: 12, weight: 700, align: 'center', color: '#e8f5d0' });
-  if (sh && input.pressed('Mouse0')) g.shop = !g.shop;
-  if (me.points > 0) b.text(`${me.points} skill point${me.points > 1 ? 's' : ''} — Ctrl+Q/W/E/R`, px + pw / 2, py - 20, { size: 13, weight: 700, align: 'center', color: '#ffd23f' });
-  if (!me.alive) b.text(`Respawning in ${Math.ceil((me.respawnAt - s.tick) / TICK_RATE)}…`, width / 2, height / 2 - 60, { size: 30, weight: 900, align: 'center', color: '#ff8a8a' });
+  if (!readOnly) {
+    g.anchors.shopButton = { x: sx, y: sy, w: sw, h: 22 };
+    const sh = hit(sx, sy, sw, 22);
+    b.rect(sx, sy, sw, 22, g.shop ? '#3f8a4f' : sh ? '#2b3b2e' : '#1f2b21', 5);
+    b.text('Shop', sx + sw / 2, sy + 4, { size: 12, weight: 700, align: 'center', color: '#e8f5d0' });
+    if (sh && input.pressed('Mouse0')) g.shop = !g.shop;
+  }
+  if (me.points > 0 && !readOnly) b.text(`${me.points} skill point${me.points > 1 ? 's' : ''} — Ctrl+Q/W/E/R`, px + pw / 2, py - 20, { size: 13, weight: 700, align: 'center', color: '#ffd23f' });
+  if (!me.alive && !readOnly) b.text(`Respawning in ${Math.ceil((me.respawnAt - s.tick) / TICK_RATE)}…`, width / 2, height / 2 - 60, { size: 30, weight: 900, align: 'center', color: '#ff8a8a' });
   // Tooltips.
   if (tip) {
     const ab = d.abilities[tip.i], L = Math.max(1, me.ab[tip.i]);
@@ -546,7 +689,7 @@ function drawHeroPanel(g, b, me, width, height, hit) {
   }
   if (itemTip) {
     const I = ITEMS[itemTip.it];
-    tooltip(b, I.name, [...statLines(I), I.tip, atShop(s, me) ? 'Right-click to sell (half price)' : ''].filter(Boolean), Math.min(width - 270, itemTip.x - 60), py - 14, 260);
+    tooltip(b, I.name, [...statLines(I), I.tip, itemTip.sell && atShop(s, me) ? 'Right-click to sell (half price)' : ''].filter(Boolean), Math.min(width - 270, itemTip.x - 60), py - 14, 260);
   }
 }
 
@@ -567,6 +710,7 @@ function drawShop(g, b, me, width, height, hit) {
   b.rect(x, y, w, h, '#0c140df4', 10);
   b.rectOutline(x, y, w, h, '#7ed95755', 1, 10);
   hit(x, y, w, h);
+  g.anchors.shop = { x, y, w, h };
   b.text('Shop', x + 14, y + 10, { size: 18, weight: 800, color: '#e8f5d0' });
   const here = atShop(s, me);
   b.text(here ? 'Click to buy' : 'Return to your fountain to buy', x + w - 14, y + 14, { size: 12, align: 'right', color: here ? '#8affb0' : '#ff9a9a' });
@@ -576,6 +720,7 @@ function drawShop(g, b, me, width, height, hit) {
     list.forEach((it, k) => {
       const ix = x + 10 + gap + (k % cols) * (isz + gap), iy = y0 + 20 + Math.floor(k / cols) * (isz + 26);
       itemIcon(b, it, ix, iy, isz);
+      g.anchors[`item${it}`] = { x: ix, y: iy, w: isz, h: isz };
       const plan = buyPlan(me, it);
       b.text(String(plan.cost ?? itemPrice(it)), ix + isz / 2, iy + isz + 3, { size: 11, weight: 700, align: 'center', color: plan.err === 'Not enough gold' ? '#ff8080' : '#ffe680' });
       if (hit(ix, iy, isz, isz + 16)) {
@@ -704,6 +849,8 @@ function gameFrame(g, width, height, dt, interactive) {
   if (s.tick !== g.fogAt && !g.sess.catchingUp) {
     if (Math.abs(s.tick - g.fogAt) >= 4) { g.fogAt = s.tick; g.fog.update(s, viewerTeam(g)); scene.updateFog(g.fog); }
   }
+  if (interactive && g.slot < 0) spectatorCamera(g, dt);
+  if (interactive && g.tut && !g.menu) g.tut.update(app.time, g.tutKeys || {});
   // Ability aim preview.
   const me = heroOf(g);
   let targeting = null, range = 0, aimLine = null;
@@ -722,7 +869,7 @@ function gameFrame(g, width, height, dt, interactive) {
     if (ab.self && ab.radius) targeting = { x: me.x / T, y: me.y / T, r: ab.radius / T, color: CAST_COLORS[me.type] };
   } else if (interactive && me && g.aim && g.aim.attack) range = HEROES[me.type].range + me.radius;
   app.batch.flush();
-  scene.draw(r3d, s, g.view, { fog: g.fog, alpha: g.sess.alpha, tick: s.tick, now: app.time, dt, sel: g.sel, hover: g.hover, myHero: g.hero, targeting, range, aimLine });
+  scene.draw(r3d, s, g.view, { fog: g.fog, alpha: g.sess.alpha, tick: s.tick, now: app.time, dt, sel: g.sel, hover: g.hover, myHero: g.slot >= 0 ? g.hero : g.follow, spectator: g.slot < 0, targeting, range, aimLine, marks: g.tut && !g.ended ? g.tut.marks() : null });
   drawBars(g);
   if (!interactive) return;
   if (g.sess.catchingUp && !g.disconnected) {
@@ -731,7 +878,13 @@ function gameFrame(g, width, height, dt, interactive) {
     b.text('Catching up…', width / 2, height / 2 - 10, { size: 18, weight: 700, align: 'center', color: '#e8f5d0' });
     return;
   }
-  const hud = drawHUD(g, width, height);
+  let hud = drawHUD(g, width, height);
+  if (g.tut && !g.menu && !g.ended) {
+    const p = input.pointer, tut = g.tut;
+    tut.draw(app.batch, width, height, app.time, { x: p.x, y: p.y, pressed: (k) => input.pressed(k) }, g.anchors, (x, y, z) => g.view.screenAt(x, y, z));
+    const base = hud;
+    hud = { hit: (x, y) => base.hit(x, y) || (!!tut.rect && x >= tut.rect.x && x < tut.rect.x + tut.rect.w && y >= tut.rect.y && y < tut.rect.y + tut.rect.h) };
+  }
   if (g.aim) {
     const p = input.pointer;
     const label = g.aim.attack ? 'Attack' : HEROES[me.type].abilities[g.aim.slot].name;
@@ -782,10 +935,10 @@ function gameOverlay(g) {
       ui.label(`Game time ${fmtTime(s.tick)}`, { dim: true, size: 14 });
       ui.row(2, () => {
         if (ui.button('Look around')) { g.ended = false; g.dismissed = true; }
-        if (ui.button(g.kind === 'cpu' ? 'Menu' : 'Back to lobby', { primary: true })) {
-          const kind = g.kind;
+        if (ui.button(isOffline(g) ? 'Menu' : 'Back to lobby', { primary: true })) {
+          const offline = isOffline(g);
           endGame();
-          screen = kind === 'cpu' ? (client.connected ? 'menu' : 'connecting') : client.room ? 'lobby' : 'menu';
+          screen = offline ? (client.connected ? 'menu' : 'connecting') : client.room ? 'lobby' : 'menu';
         }
       });
     });
@@ -795,21 +948,26 @@ function gameOverlay(g) {
     ui.panel('pause', { w: 320, title: 'Menu', overlay: true }, () => {
       if (ui.button('Resume', { primary: true })) g.menu = false;
       if (ui.button(app.fullscreen ? 'Exit fullscreen' : 'Fullscreen')) app.setFullscreen();
-      if (g.kind === 'cpu') {
+      if (g.kind === 'cpu' || g.kind === 'spectate') {
         if (ui.button(g.sess.paused ? 'Unpause' : 'Pause')) g.sess.paused = !g.sess.paused;
-        ui.row(3, () => { for (const sp of [1, 1.5, 2]) if (ui.button(sp === g.sess.speed ? `[${sp}x]` : `${sp}x`)) g.sess.speed = sp; });
+        const speeds = g.kind === 'spectate' ? SPEEDS : [1, 1.5, 2];
+        ui.row(speeds.length, () => { for (const sp of speeds) if (ui.button(sp === g.sess.speed ? `[${sp}x]` : `${sp}x`)) g.sess.speed = sp; });
       }
-      if (g.slot >= 0 && !s.over && ui.button(g.kind === 'cpu' ? 'Surrender' : 'Leave (a bot takes over)')) { g.sess.send(encode.surrender()); g.menu = false; }
-      if (ui.button(g.kind === 'cpu' ? 'Quit to menu' : 'Leave match')) leaveMatch(g);
-      ui.label('Right-click: move / attack · Q W E R: abilities · Ctrl+key: learn · B: shop · Tab: scores · Space/Y: camera', { dim: true, size: 12 });
+      if (g.tut && !g.tut.done && ui.button('Skip tutorial')) { g.tut.skip(); g.menu = false; }
+      if (g.kind === 'tutorial' && ui.button('Restart tutorial')) { startTutorial(); return; }
+      if (g.slot >= 0 && !s.over && ui.button(isOffline(g) ? 'Surrender' : 'Leave (a bot takes over)')) { g.sess.send(encode.surrender()); g.menu = false; }
+      if (ui.button(isOffline(g) ? 'Quit to menu' : 'Leave match')) leaveMatch(g);
+      ui.label(g.slot < 0
+        ? '1-6 or click a hero: follow · D: auto camera · F: free camera · V: vision · Tab: scores' + (g.kind === 'spectate' ? ' · P: pause · -/+: speed' : '')
+        : 'Right-click: move / attack · Q W E R: abilities · Ctrl+key: learn · B: shop · Tab: scores · Space/Y: camera', { dim: true, size: 12 });
     });
   }
 }
 
 function leaveMatch(g) {
-  const kind = g.kind;
+  const offline = isOffline(g);
   endGame();
-  if (kind === 'cpu') screen = client.connected ? 'menu' : 'connecting';
+  if (offline) screen = client.connected ? 'menu' : 'connecting';
   else act(async () => { await client.leaveRoom(); screen = 'menu'; });
 }
 
@@ -828,15 +986,20 @@ function menuScreen(width, height) {
     const acc = id.account;
     ui.label(acc ? `Warden ${acc.name}` : '', { dim: true, align: 'center' });
     if (ui.button('Play vs Bots', { primary: true })) screen = 'skirmish';
+    ui.row(2, () => {
+      if (ui.button('Tutorial')) startTutorial();
+      if (ui.button('Watch Bots')) startSpectate();
+    });
     ui.label('Online (bots fill empty places)', { dim: true, size: 13 });
     ui.row(3, () => { for (const k of Object.keys(KINDS)) if (ui.button(KINDS[k].label, { primary: onlineMode === k })) onlineMode = k; });
     ui.row(2, () => {
       if (ui.button('Quick Match')) act(async () => { await client.quickMatch(onlineMode); screen = 'lobby'; });
       if (ui.button('Private Match')) act(async () => { await client.createRoom(onlineMode, true); screen = 'lobby'; });
     });
-    ui.row(2, () => {
+    ui.row(3, () => {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
+      if (ui.button('Watch')) act(async () => { await client.spectate(joinCode); screen = 'lobby'; });
     });
     if (ui.button('Watch Matches')) { screen = 'rooms'; refreshRooms(); }
     ui.row(2, () => {
@@ -930,7 +1093,7 @@ function roomsScreen() {
   ui.panel('rooms', { w: 460, title: 'Matches' }, () => {
     if (!rooms.length) ui.label('No public matches right now.', { dim: true });
     for (const r of rooms) {
-      if (ui.selectable(`${(KINDS[r.kind] || { label: r.kind }).label} · ${r.players}/${r.max} players · ${r.phase}`, false, { id: r.code, right: 'watch' })) act(async () => { await client.joinRoom(r.code, { spectate: true }); screen = 'lobby'; });
+      if (ui.selectable(`${(KINDS[r.kind] || { label: r.kind }).label} · ${r.players}/${r.max} players · ${r.phase}`, false, { id: r.code, right: 'watch' })) act(async () => { await client.spectate(r.code); screen = 'lobby'; });
     }
     ui.row(2, () => {
       if (ui.button('Refresh')) refreshRooms();
@@ -961,9 +1124,11 @@ function controlsScreen() {
       ['Shop', 'B · buy at your fountain · right-click an item to sell'],
       ['Camera', 'Edges / arrows / middle-drag / wheel · Space: hero · Y: lock'],
       ['Scoreboard / menu', 'Hold Tab · F10 or Esc'],
+      ['Spectating', '1-6: follow a hero · D: auto camera · V: vision'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
     ui.label('Jungle camps (spiders, gnomes, capshrooms) give gold and XP; the Moss Dragons give gold to the whole team.', { size: 13, dim: true });
+    if (ui.button('Play the Tutorial', { primary: true })) startTutorial();
     if (ui.button('Back') || ui.back()) screen = client.connected ? 'menu' : 'connecting';
   });
 }
@@ -994,7 +1159,7 @@ function attractFrame(width, height, dt) {
 // --- main loop -------------------------------------------------------------------------------------------
 
 /** @type {any} */ (window).__thornwood = {
-  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, startCPU, skirmish, encode, scene, defs: { HEROES },
+  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, startCPU, startTutorial, startSpectate, skirmish, encode, scene, defs: { HEROES },
 };
 
 connect();
@@ -1017,6 +1182,8 @@ app.run(({ dt, width, height }) => {
             ui.label(connectError, { dim: true, size: 14 });
             if (ui.button('Retry', { primary: true })) connect();
             if (ui.button('Play vs Bots (offline)')) screen = 'skirmish';
+            if (ui.button('Tutorial (offline)')) startTutorial();
+            if (ui.button('Watch Bots (offline)')) startSpectate();
           } else ui.label('Connecting…', { align: 'center' });
         });
         break;

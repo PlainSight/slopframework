@@ -216,6 +216,8 @@ after it is sent, for both players at once.
   commands (varuint turn delta, count, commands). A spectator who joins
   mid-match gets it in `ls.start` and fast-forwards through it with a time
   budget per frame (`catchingUp` is true meanwhile), then follows live turns.
+  `logTurns` counts every turn so far; the log itself is empty until someone
+  sends a command.
 * **Leaving / surrender**: an empty command means "surrender"; the server
   injects one for a player who disconnects, so every client's sim ends the
   match the same way. Clients report the result and the room accepts it once
@@ -389,6 +391,21 @@ size so menus and the game share one pixel grid.
   uses `Camera.ray`, and HUD bars use `Camera.project`.
 * Server: the same lockstep relay and report-agreement as Ironvale, with hero
   and team picks in the lobby. Ratings by team, only when both teams have a person.
+* Tutorial (`tutorial.js`): an offline match as Ashfeather with 14 steps
+  (shop, learning an ability, moving, camera, last hits, the skill shot,
+  towers, levels, enemy heroes, jungle, items, map). Each step is a tooltip
+  panel pointing at a HUD element (rectangles the HUD records by name in
+  `g.anchors`) or at a spot in the world (a light beam in the scene, or an arrow
+  at the screen edge when it is off-screen), and finishes when its condition
+  holds; reading steps pause the game. The sim's `params.tutorial` puts the
+  enemy team in `s.passive` (their bots stay home) until the "Enemy heroes"
+  step releases them. One-off tips (low health, death, tower aggro, unspent
+  gold, ultimate ready) keep coming afterwards.
+* Spectating: online by room code ("Watch") or from the match list, or offline
+  (Watch Bots: six bots, with pause and 1–8× speed). Spectators follow a hero
+  (1–6 or click the top bar), use the auto camera (D: the nearest hero fight),
+  or roam freely (F); V switches vision between both teams and either one. The
+  followed hero's panel is shown read-only, and Tab shows the scoreboard.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

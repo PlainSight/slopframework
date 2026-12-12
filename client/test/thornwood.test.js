@@ -213,3 +213,16 @@ test('thornwood: move orders path around trees', () => {
   assert.ok(Math.hypot(h.x - gx, h.y - gy) < 2 * T, `arrived (${h.x},${h.y})`);
   assert.ok(s.ents.some((e) => e.kind === K_CREEP) && s.heroes.every((x) => x.kind === K_HERO));
 });
+
+test('thornwood: tutorial keeps the enemy heroes home until released', () => {
+  const s = init({ seed: 9, picks: [1], teams: [0], tutorial: true }, [{}]);
+  assert.deepEqual(s.passive, [1]);
+  const home = s.heroes.filter((h) => h.team === 1).map((h) => [h.x, h.y]);
+  const ally = s.heroes.find((h) => h.team === 0 && h.ctrl < 0), a0 = [ally.x, ally.y];
+  for (let i = 0; i < 400; i++) step(s, []);
+  s.heroes.filter((h) => h.team === 1).forEach((h, i) => assert.ok(Math.hypot(h.x - home[i][0], h.y - home[i][1]) < 2 * T, 'enemy stays in base'));
+  assert.ok(Math.hypot(ally.x - a0[0], ally.y - a0[1]) > 5 * T, 'allied bots still play');
+  s.passive = [];
+  for (let i = 0; i < 400; i++) step(s, []);
+  assert.ok(s.heroes.filter((h) => h.team === 1).some((h, i) => Math.hypot(h.x - home[i][0], h.y - home[i][1]) > 5 * T), 'released');
+});
