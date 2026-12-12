@@ -158,19 +158,15 @@ test('wildbound: catching a weakened wild critter', () => {
   assert.ok(tm.party.length <= PARTY);
 });
 
-test('wildbound: orbs must be bought, one every 4 minutes, and a failed throw loses the orb', () => {
+test('wildbound: orbs must be bought, cost about four minutes of income, and a failed throw loses the orb', () => {
   const s = init({ seed: 13, starters: [-1], difficulty: 1 }, slots1);
   const tm = me(s);
   assert.ok(!tm.bag.some((b) => b && ITEMS[b.it].kind === 'orb'), 'no free orbs');
+  assert.equal(buyError(s, tm, IT.LURE), 'Not enough gold', 'not affordable at the start');
   tm.gold = 5000;
   run(s, 2, cmd(encode.buy(IT.LURE)));
-  assert.equal(tm.bag.find((b) => b && b.it === IT.LURE).n, 1);
-  assert.match(buyError(s, tm, IT.LURE), /^Next orb in (4:00|3:5\d)$/);
-  assert.match(buyError(s, tm, IT.STAR), /^Next orb in/, 'the wait covers every kind of orb');
-  assert.equal(buyError(s, tm, IT.POTION), '', 'medicine is not rationed');
-  tm.orbBuyAt = s.tick;
   run(s, 2, cmd(encode.buy(IT.LURE)));
-  assert.equal(tm.bag.find((b) => b && b.it === IT.LURE).n, 2);
+  assert.equal(tm.bag.find((b) => b && b.it === IT.LURE).n, 2, 'no wait between orbs');
   // A throw spends the orb whether or not the catch holds.
   s.passive = [0, 1];
   run(s, 20 * 10, []);

@@ -8,7 +8,7 @@ import {
   createTheme, pixelTheme,
 } from '../lib/slop/index.js';
 import {
-  wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL,
+  wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, R_GUARD, NEUTRAL,
   movesKnown, moveError, moveOf, hostile, isProtected, atLodge, atBase, inCommand, buyError, catchError, catchChance, placings,
 } from './sim.js';
 import { encode, ORD } from './cmd.js';
@@ -723,7 +723,7 @@ function drawParty(g, b, me, width, height, hit) {
       if (over) {
         tip = orb >= 0
           ? { title: 'Catch a critter', lines: [`Throws your ${ITEMS[me.bag[orb].it].name}: weaken a wild critter`, `below ${CATCH_HP}% health, then click it.`, '!The orb is used up even if the catch fails', '!Only wild critters can be caught'], x }
-          : { title: 'No orbs', lines: ['Orbs are sold at Lodges, one every 4 minutes.', 'Each throw uses one up, caught or not.'], x };
+          : { title: 'No orbs', lines: ['Orbs are sold at Lodges, and they are costly.', 'Each throw uses one up, caught or not.'], x };
         if (input.pressed('Mouse0')) startCatch(g, me);
       }
       continue;
@@ -890,13 +890,7 @@ function drawShop(g, b, me, width, height, hit) {
       const err = buyError(s, me, it), over = hit(ix, iy, isz, isz + 14);
       box(ix, iy, isz, isz, over ? PAL.hover : PAL.sunk, !over);
       sprite(b, 'i' + it, ix + 5, iy + 5, isz - 10, isz - 10);
-      const wait = ITEMS[it].kind === 'orb' && s.tick < me.orbBuyAt;
-      if (wait) {
-        b.rect(ix + 2, iy + 2, isz - 4, isz - 4, '#000000aa');
-        const t = Math.ceil((me.orbBuyAt - s.tick) / TICK_RATE);
-        b.text(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, ix + isz / 2, iy + isz / 2 - 4, { size: S1, align: 'center', color: '#ffffff' });
-      }
-      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 4, { size: S1, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : wait ? PAL.dim : PAL.gold });
+      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 4, { size: S1, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : PAL.gold });
       if (over) {
         tip = { it, err, x: ix };
         if (input.pressed('Mouse0')) { if (err) fail(err); else send(g, encode.buy(it)); }
@@ -904,7 +898,7 @@ function drawShop(g, b, me, width, height, hit) {
     });
     yy += 16 + 2 * (isz + 20);
   };
-  section('ORBS (1 PER 4 MIN) · MEDICINE', [0, 1, 2, 3, 4, 5, 6]);
+  section('ORBS · MEDICINE', [0, 1, 2, 3, 4, 5, 6]);
   section('HELD ITEMS · WHOLE PARTY', [7, 8, 9, 10, 11, 12, 13]);
   if (base) {
     b.text(me.storage.length ? 'STORAGE · CLICK TO SWAP' : 'STORAGE · EMPTY', x + 12, yy, { size: S1, color: PAL.dim });
@@ -939,7 +933,7 @@ function drawHoverTip(g, b) {
   const me = tamerOf(g);
   if (e.kind === K_CRIT) {
     title = critName(e);
-    sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, ELEMENTS[e.el].name, `Lv ${e.level}`].join(' · ');
+    sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_GUARD ? 'Academy leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, ELEMENTS[e.el].name, `Lv ${e.level}`].join(' · ');
     if (e.role === R_WILD && me) {
       const pct = Math.floor(e.hp * 100 / e.maxhp), orb = me.bag.find((it) => it && ITEMS[it.it].kind === 'orb');
       if (pct > CATCH_HP) hint = `Weaken below ${CATCH_HP}% to catch`;
@@ -1382,7 +1376,7 @@ function controlsScreen() {
       ['Music', 'M: on / off (it changes for roaming, long grass and battles)'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
-    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb from an empty party card. Orbs are expensive, Lodges sell you one every 4 minutes, and a throw uses the orb up even if the critter breaks free. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 8, dim: true });
+    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb from an empty party card. Orbs are expensive (a Lure Orb is about four minutes of earnings), and a throw uses the orb up even if the critter breaks free. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 8, dim: true });
     ui.label('Elements: moves deal 150% against elements they are strong against and 65% against resistant ones (Ember > Leaf, Tide > Ember, Leaf > Tide, Volt > Tide…). Win gym battles for badges that boost your whole team.', { size: 8, dim: true });
     if (ui.button('Back') || ui.back()) screen = client.connected ? 'menu' : 'connecting';
   });

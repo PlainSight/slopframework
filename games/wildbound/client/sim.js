@@ -6,11 +6,11 @@
 // every client.
 import {
   T, S, MAP, TEAM_SIZE, PARTY, STORAGE, BAG, MAX_LEVEL, MOVE_LEVELS, SPECIES, MOVES, MV, ITEMS, IT, GYMS, RARITY,
-  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, ORB_RESTOCK, CATCH_HP, ORB_RANGE,
+  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, ORB_RANGE,
   THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
   FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
-  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP, DMG_PCT, TOWERS_ATTACK,
+  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP, DMG_PCT, TOWERS_ATTACK, GUARD, WILD_STATS,
 } from './defs.js';
 import { buildMap } from './map.js';
 import { decodeCmd, C, ORD } from './cmd.js';
@@ -18,7 +18,7 @@ import { decodeCmd, C, ORD } from './cmd.js';
 export const K_TAMER = 0, K_CRIT = 1, K_TRAINER = 2, K_ACADEMY = 3, K_BEACON = 4, K_LODGE = 5;
 // Kinds below K_ACADEMY move; K_ACADEMY and up are structures.
 export const TR_REST = 0, TR_MARCH = 1, TR_RETURN = 2;   // lane trainer states
-export const R_PARTY = 0, R_LANE = 1, R_WILD = 2, R_GYM = 3;
+export const R_PARTY = 0, R_LANE = 1, R_WILD = 2, R_GYM = 3, R_GUARD = 4;
 export const WILD = -1, GYM_TEAM = -2, NEUTRAL = -3;
 
 const div = (a, b) => Math.trunc(a / b);
@@ -87,7 +87,7 @@ export function init(params, slots) {
   for (const tw of map.towers) {
     const e = addEnt(s, { kind: K_ACADEMY, team: tw.team, x: tw.tx * T, y: tw.ty * T, radius: tiles(ACADEMY.radius) });
     e.lane = tw.lane; e.tier = tw.tier;
-    e.maxhp = e.hp = ACADEMY.hp[tw.tier - 1]; e.def = ACADEMY.def;
+    e.maxhp = e.hp = ACADEMY.hp[tw.tier - 1]; e.def = ACADEMY.def; e.guard = 0; e.guardAt = 0;
   }
   map.beacons.forEach(([x, y], t) => {
     const e = addEnt(s, { kind: K_BEACON, team: t, x, y, radius: tiles(BEACON.radius) });
@@ -128,7 +128,7 @@ function spawnTamer(s, team, k, slot, look) {
   Object.assign(e, {
     idx, k, ctrl: slot, human: slot >= 0, look, gold: START_GOLD, goldAcc: 0,
     bag: [{ it: IT.POTION, n: 2 }, null, null, null, null, null],
-    party: [], storage: [], respawnAt: 0, kos: 0, catches: 0, deaths: 0, orbAt: 0, orbBuyAt: 0,
+    party: [], storage: [], respawnAt: 0, kos: 0, catches: 0, deaths: 0, orbAt: 0,
     order: null, path: null, pathGoal: null, pathAt: 0,
     bot: { role: k, next: 0, goal: null, quarry: 0, quarryAt: 0, home: false },
   });
@@ -175,10 +175,10 @@ function refresh(s, e) {
     GYMS.forEach((g, i) => { if (badges[i]) { hpB += g.bonus.hp || 0; atkB += g.bonus.atk || 0; spdB += g.bonus.spd || 0; cdr += g.bonus.cdr || 0; xpB += g.bonus.xp || 0; } });
   }
   const oldMax = e.maxhp;
-  const lane = e.role === R_LANE;
-  e.maxhp = div(statAt(sp.hp, L, GROWTH.hp) * (100 + hpB) * (lane ? LANE_STATS.hp : 100), 10000);
-  e.atk = div(statAt(sp.atk, L, GROWTH.atk) * (100 + atkB) * (lane ? LANE_STATS.atk : 100), 10000);
-  e.def = div(statAt(sp.def, L, GROWTH.def) * (100 + defB) * (lane ? LANE_STATS.def : 100), 10000);
+  const P = e.role === R_LANE ? LANE_STATS : e.role === R_WILD && e.rarity === 0 ? WILD_STATS : { hp: 100, atk: 100, def: 100 };
+  e.maxhp = div(statAt(sp.hp, L, GROWTH.hp) * (100 + hpB) * P.hp, 10000);
+  e.atk = div(statAt(sp.atk, L, GROWTH.atk) * (100 + atkB) * P.atk, 10000);
+  e.def = div(statAt(sp.def, L, GROWTH.def) * (100 + defB) * P.def, 10000);
   e.spd = div(sp.spd * (100 + spdB), 100);
   e.cdr = imin(40, cdr); e.xpB = xpB;
   if (oldMax > 1 && e.hp > 0) e.hp = imax(1, div(e.hp * e.maxhp, oldMax));
@@ -385,7 +385,7 @@ function hurt(s, src, t, dmg, mult = 100) {
   ev(s, { k: 'dmg', id: t.id, n: dmg, m: mult });
   if (src) {
     t.hitBy = src.id; t.hitAt = s.tick;
-    if (t.kind === K_CRIT && (t.role === R_WILD || t.role === R_GYM) && !t.aggro) t.aggro = src.id;
+    if (t.kind === K_CRIT && t.role >= R_WILD && !t.aggro) t.aggro = src.id;
     // Hurting a tamer draws its party, and nearby towers, onto the attacker.
     if (t.kind === K_TAMER || (t.kind === K_CRIT && t.role === R_PARTY)) {
       const owner = t.kind === K_TAMER ? t : get(s, t.owner);
@@ -442,7 +442,7 @@ function kill(s, t, src) {
       const tm = tamerOf(s, src);
       if (tm) {
         if (t.role === R_LANE) addGold(s, tm, BOUNTY.lane);
-        else if (t.role === R_WILD || t.role === R_GYM) addGold(s, tm, BOUNTY.wild + BOUNTY.wildPerLevel * t.level);
+        else if (t.role >= R_WILD) addGold(s, tm, BOUNTY.wild + BOUNTY.wildPerLevel * t.level);
         else if (t.role === R_PARTY) { addGold(s, tm, BOUNTY.critter); tm.kos++; s.teams[team].kos++; }
       }
     }
@@ -526,7 +526,7 @@ function stepStatus(s, e) {
   if (e.kind === K_CRIT && e.role === R_PARTY && !e.on) {
     // In the orb: fainted critters wake after a while; others recover.
     if (e.hp <= 0) { if (s.tick >= e.faintUntil) { e.hp = div(e.maxhp * 30, 100); ev(s, { k: 'wake', id: e.id, owner: e.owner }); } }
-    else if (s.tick % S === 0) heal(e, imax(1, div(e.maxhp * ORB_REGEN, 100)));
+    else if (s.tick % S === 0) heal(e, imax(1, div(e.maxhp + div(ORB_REGEN, 2), ORB_REGEN)));
   }
   if (e.capture && s.tick >= e.capture.until) resolveCapture(s, e);
 }
@@ -748,7 +748,6 @@ export function buyError(s, tm, i) {
   if (!I) return 'No such item';
   if (!tm.on) return 'Down';
   if (!atLodge(s, tm)) return 'Visit a Lodge to shop';
-  if (I.kind === 'orb' && s.tick < tm.orbBuyAt) { const t = Math.ceil((tm.orbBuyAt - s.tick) / S); return `Next orb in ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; }
   if (tm.gold < I.cost) return 'Not enough gold';
   if (I.stack) { const b = tm.bag.find((x) => x && x.it === i); if (b && b.n >= I.stack) return 'Stack is full'; if (b) return ''; }
   if (I.kind === 'held' && tm.bag.some((x) => x && x.it === i)) return 'Already carried';
@@ -759,7 +758,6 @@ function buy(s, tm, i) {
   if (buyError(s, tm, i)) return;
   const I = ITEMS[i];
   tm.gold -= I.cost;
-  if (I.kind === 'orb') tm.orbBuyAt = s.tick + sec(ORB_RESTOCK);
   const b = I.stack ? tm.bag.find((x) => x && x.it === i) : null;
   if (b) b.n++; else tm.bag[tm.bag.indexOf(null)] = { it: i, n: 1 };
   if (I.kind === 'held') refreshTamer(s, tm);
@@ -1035,7 +1033,7 @@ function stepLaneCritter(s, e) {
 function stepNeutralCritter(s, e) {
   if (e.dash) { stepDash(s, e); return; }
   if (stunned(s, e)) return;
-  const home = e.home, leash = e.role === R_GYM ? tiles(6.5) : tiles(e.rarity === 3 ? 7 : 5);
+  const home = e.home, leash = tiles(e.role === R_GYM ? 6.5 : e.role === R_GUARD ? GUARD.leash : e.rarity === 3 ? 7 : 5);
   let t = get(s, e.aggro);
   if (t && (!targetable(s, e, t) || !within(t, home, leash + tiles(2)))) {
     // Switch to someone else on the same side who is close, else give up.
@@ -1043,9 +1041,9 @@ function stepNeutralCritter(s, e) {
     e.aggro = alt && within(alt, home, leash) ? alt.id : 0;
     t = get(s, e.aggro);
   }
-  if (e.role === R_GYM && !t && (s.tick + e.id) % 8 === 0) {
-    // Gym critters challenge anyone who steps into the arena.
-    const c = scan(s, e, home, tiles(3.5), (o) => (o.kind === K_CRIT ? 0 : o.kind === K_TAMER ? 1 : -1));
+  if ((e.role === R_GYM || e.role === R_GUARD) && !t && (s.tick + e.id) % 8 === 0) {
+    // Gym critters challenge anyone who steps into the arena; academy guards anyone who comes near.
+    const c = scan(s, e, home, tiles(e.role === R_GUARD ? GUARD.sight : 3.5), (o) => (o.kind === K_CRIT ? 0 : o.kind === K_TAMER ? 1 : -1));
     if (c) { e.aggro = c.id; t = c; }
   }
   if (t) {
@@ -1090,6 +1088,7 @@ function stepTamer(s, tm) {
 }
 
 function stepTower(s, e) {
+  if (e.kind === K_ACADEMY) academyDuty(s, e);
   if (!TOWERS_ATTACK) return;
   const dmg = (e.kind === K_BEACON ? BEACON.dmg : ACADEMY.dmg) + ACADEMY.dmgGrow * minutes(s);
   const range = tiles(e.kind === K_BEACON ? BEACON.range : ACADEMY.range);
@@ -1237,14 +1236,31 @@ function stepTrainer(s, tr) {
   }
 }
 
+/** The unit direction from an academy towards its lane (the west lane runs north-south beside it, the south lane east-west). */
+export const laneSide = (e) => (e.lane === 0 ? [-1, 0] : [0, 1]).map((v) => (e.team === 0 ? v : -v));
+
+/** An academy heals friendly critters nearby once a second and keeps its resident leader's guard critter out. */
+function academyDuty(s, e) {
+  if ((s.tick + e.id) % S === 0) for (const o of s.ents) {
+    if (o.kind === K_CRIT && o.alive && o.on && o.team === e.team && o.hp > 0 && within(o, e, tiles(ACADEMY.healRange))) heal(o, imax(1, div(o.maxhp * ACADEMY.heal, 100)));
+  }
+  const g = get(s, e.guard);
+  if (g && g.alive) return;
+  if (e.guard) { e.guard = 0; e.guardAt = s.tick + sec(GUARD.respawn); }
+  if (s.tick < e.guardAt) return;
+  const [dx, dy] = laneSide(e), [x, y] = openNear(e.x + dx * tiles(2.2), e.y + dy * tiles(2.2));
+  const c = newCritter(s, SPECIES_BY_NAME[GUARD.species[e.team][e.lane * 2 + e.tier - 1]], LANE_LEVEL(minutes(s)) + GUARD.lvl, e.team, R_GUARD, x, y);
+  c.home = { x, y }; c.academy = e.id; e.guard = c.id;
+}
+
 function spawnGrove(s, gi) {
   const map = buildMap(), g = map.groves[gi], m = minutes(s);
-  const base = [2, 5, 9, 14][g.tier] + div(m * (g.tier === 3 ? 1 : 2), g.tier === 3 ? 4 : 5);
+  const base = [1, 5, 9, 14][g.tier] + div(m * (g.tier === 3 ? 1 : 2), g.tier === 3 ? 4 : 5);
   const n = g.tier === 3 ? 1 : g.tier === 2 ? 1 : 2;
   for (let k = 0; k < n; k++) {
     const species = g.pool[randInt(s, g.pool.length)];
     const [x, y] = openNear(g.x + randInt(s, tiles(3)) - tiles(1.5), g.y + randInt(s, tiles(3)) - tiles(1.5));
-    const e = newCritter(s, species, base + randInt(s, 2), WILD, R_WILD, x, y);
+    const e = newCritter(s, species, base + (g.tier ? randInt(s, 2) : 0), WILD, R_WILD, x, y);
     e.home = { x: g.x, y: g.y }; e.grove = gi;
   }
   s.groves[gi].alive = n;
@@ -1312,7 +1328,7 @@ function botShop(s, tm) {
     if (worst >= 0 && rec.level + SPECIES[rec.species].rarity * 2 > wl + 1) swap(s, tm, worst, j);
   });
   for (let k = 0; k < 4; k++) {
-    if (bagCount(tm, 'orb') < 2 && !buyError(s, tm, IT.SILVER) && tm.gold > 900) { buy(s, tm, IT.SILVER); continue; }
+    if (bagCount(tm, 'orb') < 2 && !buyError(s, tm, IT.SILVER) && tm.gold > 2200) { buy(s, tm, IT.SILVER); continue; }
     if (bagCount(tm, 'orb') < 2 && !buyError(s, tm, IT.LURE)) { buy(s, tm, IT.LURE); continue; }
     if (bagCount(tm, 'potion') < 2 && !buyError(s, tm, IT.POTION)) { buy(s, tm, IT.POTION); continue; }
     const next = BOT_BUILD.find((i) => !tm.bag.some((b) => b && b.it === i));

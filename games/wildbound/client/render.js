@@ -7,7 +7,7 @@ import { Mesh, MeshBuilder, Camera, PixelImage, SpriteAtlas, SpriteBatch3D, Text
 import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, ACADEMY, SPECIES, LOOKS, EL } from './defs.js';
 import { buildMap, cellNoise, C_RIVER, C_CLEARING, C_TALL, B_TREE } from './map.js';
 import { Heights, terrainData, groundTexture, MARGIN, WATER } from './terrain.js';
-import { K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL } from './sim.js';
+import { K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL, laneSide } from './sim.js';
 import { PartBatch } from './parts.js';
 import { paintAll } from './art.js';
 
@@ -504,6 +504,13 @@ export class Scene {
       if (s.tick < e.weakUntil) this.glow.push('cone', x, gy + hgt + 0.25 + Math.sin(now * 6) * 0.05, z, 0.12, -0.18, 0.12, 0.5, 0.2, 0.6, 1, 0, 0, 0, 1);
     }
     for (const id of this.anim.keys()) if (!seen.has(id) && !s.byId.has(id)) this.anim.delete(id);
+    // Each academy's resident leader stands at its door while their guard critter is out.
+    for (const e of s.ents) {
+      if (e.kind !== K_ACADEMY || !e.alive || !s.byId.get(e.guard)?.alive) continue;
+      const [dx, dz] = laneSide(e), x = e.x / T + dx * 2.4 + (dz ? 1 : 0), z = e.y / T + dz * 2.4 + (dx ? 1 : 0);
+      if (fog.team >= 0 && !fog.vis[Math.floor(z) * N + Math.floor(x)]) continue;
+      this.sprites.add(this.frames[`t${LOOKS.gym + ((e.lane * 2 + e.tier - 1 + e.team) % 4)}_0`], x, this.gy(x, z), z, TAMER_SCALE, { flip: e.team === 0 });
+    }
     // Gym leaders stand before their halls while the gym is open.
     for (const g of this.map.gyms) {
       if (!s.gyms[g.id].open) continue;

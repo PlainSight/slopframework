@@ -459,9 +459,14 @@ size so menus and the game share one pixel grid.
   target's: ×2, ×½ or ×1 (`defs.js` has the chart). A wild critter below 40%
   health (`CATCH_HP`) can be caught; the chance depends on its health, rarity,
   the Orb (Lure, Silver, Gold, Star) and status. Orbs are expensive
-  (300–1600 gold), tamers start with none, a Lodge sells each tamer one orb
-  every `ORB_RESTOCK` (4 minutes, any kind), and a throw uses the orb up
-  whether the catch holds, the critter breaks free or the orb misses. Gyms hold a leader and their
+  (Lure 800, Silver 1400, Gold 2400, Star 4200 gold): tamers start with none,
+  and a Lure Orb costs what an average player has about four minutes in
+  (300 starting gold plus ~500 earned). There is no other limit. A throw uses
+  the orb up whether the catch holds, the critter breaks free or the orb
+  misses. Common (rarity 0) wild critters in the outer groves start at level 1
+  with reduced stats (`WILD_STATS`: 58% health, 52% attack, 80% defence), so a
+  starter beats about three of them before it needs healing. A critter
+  resting in its orb heals from empty to full in `ORB_REGEN` (60) seconds. Gyms hold a leader and their
   team; beating them grants a badge (passive bonuses for the whole team).
 * Art (`art.js`, painted in code at load): 30 critters, each also painted from
   behind (the same painter with faces, bellies and muzzles left out: `eye` and
@@ -498,6 +503,13 @@ size so menus and the game share one pixel grid.
   ones too (`healingMachine` in the sim; bots use it the same way). The
   `healed` event plays the machine's animation (one orb drops into the tray
   per critter, then they flash) and, for your own tamer, a bell chime.
+* Academies (no longer attacking) heal friendly critters within
+  `ACADEMY.healRange` (5 tiles) by `ACADEMY.heal` (3%) of their health each
+  second, and each has a resident leader whose guard critter (`GUARD` in
+  `defs.js`, role `R_GUARD`: a second-stage species per academy, lane level
+  + 4) stands on the lane side of the academy, engages enemies within 5
+  tiles, chases up to 6 and returns 60 s after being knocked out, until the
+  academy falls. It stops a lone wave or tamer from overrunning an academy.
 * Towns and gyms: four buildings stand around each base (`TOWN` in
   `map.js`, 3×3 tiles each, blocked in the map like other buildings, so the
   sim and every client agree). Each viewer sees their own base as a village

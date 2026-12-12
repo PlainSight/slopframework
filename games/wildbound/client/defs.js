@@ -219,12 +219,13 @@ export const TOWERS_ATTACK = false; // academies, Beacons and base Lodges never 
 
 // --- items ---------------------------------------------------------------------------------------
 
+// Orbs are priced so an average player can afford a Lure Orb about four minutes in.
 // kind: orb (capture, mult = catch rate %), potion (heal %), revive, held (passive while carried)
 export const ITEMS = [
-  { name: 'Lure Orb', kind: 'orb', cost: 300, mult: 100, stack: 3, tip: 'Throw at a weakened wild critter to catch it. Used up even if it fails.' },
-  { name: 'Silver Orb', kind: 'orb', cost: 550, mult: 160, stack: 3, tip: 'A better chance to catch. Used up even if it fails.' },
-  { name: 'Gold Orb', kind: 'orb', cost: 900, mult: 250, stack: 3, tip: 'A much better chance to catch. Used up even if it fails.' },
-  { name: 'Star Orb', kind: 'orb', cost: 1600, mult: 500, stack: 3, tip: 'For rare and legendary critters. Used up even if it fails.' },
+  { name: 'Lure Orb', kind: 'orb', cost: 800, mult: 100, stack: 3, tip: 'Throw at a weakened wild critter to catch it. Used up even if it fails.' },
+  { name: 'Silver Orb', kind: 'orb', cost: 1400, mult: 160, stack: 3, tip: 'A better chance to catch. Used up even if it fails.' },
+  { name: 'Gold Orb', kind: 'orb', cost: 2400, mult: 250, stack: 3, tip: 'A much better chance to catch. Used up even if it fails.' },
+  { name: 'Star Orb', kind: 'orb', cost: 4200, mult: 500, stack: 3, tip: 'For rare and legendary critters. Used up even if it fails.' },
   { name: 'Potion', kind: 'potion', cost: 50, heal: 35, stack: 5, tip: 'Heals a critter by 35%.' },
   { name: 'Super Potion', kind: 'potion', cost: 150, heal: 75, stack: 5, tip: 'Heals a critter by 75%.' },
   { name: 'Revive', kind: 'revive', cost: 220, stack: 3, tip: 'Wakes a fainted critter with half its health.' },
@@ -239,7 +240,6 @@ export const ITEMS = [
 export const IT = Object.freeze({ LURE: 0, SILVER: 1, GOLD_ORB: 2, STAR: 3, POTION: 4, SUPER: 5, REVIVE: 6 });
 export const SELL_PCT = 50;
 /** Seconds after buying an orb before the Lodges will sell you another (any kind). */
-export const ORB_RESTOCK = 240;
 export const CATCH_HP = 40;      // wild critters below this health % can be caught
 export const ORB_RANGE = 7;      // tiles from the tamer
 export const THROW_RANGE = 7;    // sending a critter out
@@ -276,11 +276,18 @@ export const ACADEMY_LEVEL = 1;  // lane critters gain a level per enemy academy
 export const OVERTIME = 40;      // minutes: base Lodges stop defending and Beacons take 50% more damage
 export const WAVE_EVERY = 30;    // s
 export const FIRST_WAVE = 20;    // s
-export const ACADEMY = { hp: [3600, 5000], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20 }; // dmgGrow per minute
+export const ACADEMY = { hp: [3600, 5000], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20, heal: 3, healRange: 5 }; // dmgGrow per minute; heal % per s to friendly critters within healRange tiles
+// Each academy's resident leader keeps a strong critter on guard (by team, then lane * 2 + tier - 1).
+// It stands by the academy, engages enemies within `sight`, chases up to `leash` and returns after `respawn` s.
+export const GUARD = {
+  lvl: 4, sight: 5, leash: 6, respawn: 60,
+  species: [['Boulderback', 'Thornbear', 'Lilypadder', 'Gustling'], ['Shadecat', 'Rimehorn', 'Voltail', 'Emberhound']],
+};
+export const WILD_STATS = { hp: 58, atk: 52, def: 80 }; // % for common (rarity 0) wild critters: easy early fights
 export const BEACON = { hp: 10000, def: 25, radius: 1.8, dmg: 90, range: 7 };
 export const TAMER = { hp: 420, hpGrow: 25, spd: 25, radius: 0.35, respawn: 8, respawnGrow: 1 }; // hpGrow / respawnGrow per minute
 export const FAINT_REVIVE = (level) => 18 + level * 2;   // s in the orb before a fainted critter wakes
-export const ORB_REGEN = 3;      // % health per second while in the orb
+export const ORB_REGEN = 60;     // s for a critter resting in its orb to heal from empty to full
 export const START_GOLD = 300;
 export const PASSIVE_GOLD = 2;   // per second
 export const BOUNTY = { lane: 15, wild: 20, wildPerLevel: 4, critter: 45, tamer: 120, tower: 200, beacon: 0 };
