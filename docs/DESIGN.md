@@ -487,6 +487,14 @@ size so menus and the game share one pixel grid.
   ones too (`healingMachine` in the sim; bots use it the same way). The
   `healed` event plays the machine's animation (one orb drops into the tray
   per critter, then they flash) and, for your own tamer, a bell chime.
+* Towns and gyms: four buildings stand around each base (`TOWN` in
+  `map.js`, 3×3 tiles each, blocked in the map like other buildings, so the
+  sim and every client agree). Each viewer sees their own base as a village
+  of cottages with striped gable roofs and the enemy base as a city of
+  three-storey brick blocks with crosshatch roofs; spectators see team 0's
+  base as the village. The Grove Gym is a six-storey pagoda (gold stepped
+  eaves, cream storeys with dotted panels, a spire of diamonds); the other
+  gyms keep the hall.
 * Command range: a tamer gives moves and attack/move orders only to party
   critters within `COMMAND_RANGE` (10 tiles); the sim ignores the rest (heel
   still works from anywhere), and the HUD greys them out as "too far".

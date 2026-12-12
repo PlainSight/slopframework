@@ -4,7 +4,7 @@
 // Buildings, projectiles and effects are low-poly parts (parts.js); long grass
 // and trees are instanced meshes; fog of war is a dark sheet over the ground.
 import { Mesh, MeshBuilder, Camera, PixelImage, SpriteAtlas, SpriteBatch3D, Texture } from '../lib/slop/index.js';
-import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, ACADEMY, SPECIES, LOOKS } from './defs.js';
+import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, ACADEMY, SPECIES, LOOKS, EL } from './defs.js';
 import { buildMap, cellNoise, C_RIVER, C_CLEARING, C_TALL, B_TREE } from './map.js';
 import { Heights, terrainData, groundTexture, MARGIN, WATER } from './terrain.js';
 import { K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL } from './sim.js';
@@ -607,11 +607,21 @@ export class Scene {
         if (e.base) { P('box', x, z, yaw, 1.7 * k, 1.1, -1.3 * k, 0.08, 2.2, 0.08, wood); P('box', x, z, yaw, 1.95 * k, 1.85, -1.3 * k, 0.5, 0.6, 0.04, tc); }
       }
     }
-    // Gym halls: element-coloured roof and an emblem over the door.
+    // Towns: your own base is a village of cottages, the enemy's a block of tall city buildings.
+    const home = fog.team >= 0 ? fog.team : 0;
+    this.map.town.forEach((b, i) => {
+      const x = b.x + b.w / 2, z = b.y + b.d / 2;
+      if (!near(x, z)) return;
+      if (b.team === home) this.drawHouse(P, x, z, yaw, i);
+      else this.drawCityBlock(P, x, z, yaw, i);
+    });
+    // Gym halls: element-coloured roof and an emblem over the door. The Grove Gym is a pagoda.
     for (const g of this.map.gyms) {
       const x = g.hallX / T, z = g.hallY / T;
       if (!near(x, z)) continue;
       const el = EL_RGB[GYMS[g.gym].el], open = s.gyms[g.id].open;
+      this.glow.push('ring', g.x / T, this.H.at(g.x / T, g.y / T) + 0.04, g.y / T, 7, 1, 7, el[0] * 0.25, el[1] * 0.25, el[2] * 0.25, 1, 0, 0, 0, 1);
+      if (GYMS[g.gym].el === EL.LEAF) { this.drawPagoda(P, x, z, yaw, el, open); continue; }
       P('box', x, z, yaw, 0, 0.1, 0, 4.4, 0.2, 4.4, dark);
       P('box', x, z, yaw, 0, 1.1, 0, 3.8, 1.8, 3.4, cream);
       P('pyr', x, z, yaw + Math.PI / 4, 0, 2.6, 0, 5.6, 1.4, 5.0, el.map((v) => v * 0.8));
@@ -619,8 +629,6 @@ export class Scene {
       P('box', x, z, yaw, 0, 0.6, -1.72, 0.9, 1.2, 0.08, [0.35, 0.24, 0.14]);
       P('ball', x, z, yaw, 0, 2.2, -1.75, 0.55, 0.55, 0.2, el, open ? 0.9 : 0.1);
       if (open) P('ball', x, z, yaw, 0, 2.2, -1.9, 1.2, 1.2, 1.2, el.map((v) => v * 0.25), 0, this.glow);
-      // Arena ring on the ground.
-      this.glow.push('ring', g.x / T, this.H.at(g.x / T, g.y / T) + 0.04, g.y / T, 7, 1, 7, el[0] * 0.25, el[1] * 0.25, el[2] * 0.25, 1, 0, 0, 0, 1);
     }
     // The shrine: standing stones around an altar that glows while a legend is near.
     {
@@ -696,6 +704,151 @@ export class Scene {
       if (flash > 0) P('ball', x, z, yaw, sx, 0.71, sz, 0.4, 0.4, 0.4, [0.35 * flash, 0.3 * flash, 0.22 * flash], 0, this.glow);
     }
     if (fx && !active) this.healFx.delete(e.id);
+  }
+
+  /** A flat roof of tiles laid as diamonds over a darker bed, so the gaps read as a crosshatch. */
+  lattice(x, z, yaw, ly, W, D, bed, tile) {
+    const c = Math.cos(yaw), si = Math.sin(yaw), g = this.H.at(x, z);
+    this.solid.push('box', x, g + ly, z, W, 0.04, D, bed[0], bed[1], bed[2], 1, 0, yaw, 0, 0);
+    const nx = Math.max(1, Math.round(W / 0.4)), nz = Math.max(1, Math.round(D / 0.4)), sx = W / nx, sz = D / nz;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+      const lx = -W / 2 + sx * (i + 0.5), lz = -D / 2 + sz * (j + 0.5);
+      this.solid.push('box', x + lx * c + lz * si, g + ly + 0.035, z - lx * si + lz * c, sx * 0.62, 0.035, sz * 0.62, tile[0], tile[1], tile[2], 1, 0, yaw + Math.PI / 4, 0, 0);
+    }
+  }
+
+  /**
+   * A cottage in the home village: white walls, a pale striped gable roof
+   * (colour varies by house), a brown door, framed windows and a sign post.
+   */
+  drawHouse(P, x, z, yaw, i) {
+    const W = 2.5, D = 1.9, H = 1.25, f = -D / 2;
+    const roofs = [[0.62, 0.66, 0.84], [0.84, 0.5, 0.42], [0.56, 0.74, 0.56], [0.74, 0.64, 0.84]];
+    const roof = roofs[i % roofs.length], line = roof.map((v) => v * 1.18), dark = roof.map((v) => v * 0.6);
+    const wall = [0.95, 0.93, 0.86], trim = [0.58, 0.44, 0.3], glass = [0.42, 0.62, 0.78], door = [0.62, 0.34, 0.18];
+    P('box', x, z, yaw, 0, 0.05, 0, W + 0.25, 0.1, D + 0.25, [0.62, 0.6, 0.55]);
+    P('box', x, z, yaw, 0, 0.1 + H / 2, 0, W, H, D, wall);
+    P('box', x, z, yaw, 0, 0.16, f - 0.01, W, 0.12, 0.03, [0.78, 0.74, 0.66]);
+    // Door with a step, and a window either side with a flower box under the left one.
+    P('box', x, z, yaw, 0.35, 0.1 + 0.4, f - 0.02, 0.48, 0.8, 0.05, door);
+    P('box', x, z, yaw, 0.35, 0.1 + 0.4, f - 0.04, 0.06, 0.7, 0.03, door.map((v) => v * 0.7));
+    P('box', x, z, yaw, 0.35, 0.05, f - 0.2, 0.62, 0.1, 0.3, [0.7, 0.68, 0.62]);
+    for (const wx of [-0.65, 1.0]) {
+      P('box', x, z, yaw, wx, 0.82, f - 0.02, 0.5, 0.42, 0.05, trim);
+      P('box', x, z, yaw, wx, 0.82, f - 0.04, 0.4, 0.32, 0.04, glass, 0.15);
+      P('box', x, z, yaw, wx, 0.82, f - 0.06, 0.4, 0.04, 0.03, trim);
+      P('box', x, z, yaw, wx, 0.82, f - 0.06, 0.04, 0.32, 0.03, trim);
+    }
+    P('box', x, z, yaw, -0.65, 0.55, f - 0.1, 0.52, 0.1, 0.14, trim);
+    for (let k = 0; k < 3; k++) P('ball', x, z, yaw, -0.82 + k * 0.17, 0.64, f - 0.1, 0.12, 0.12, 0.12, [[1, 0.5, 0.6], [1, 0.85, 0.35], [0.95, 0.95, 0.95]][k]);
+    // Gable roof, ridge running left-right, eaves overhanging; pale stripes along the slope.
+    const ang = 0.55, half = D / 2 + 0.25, rise = half * Math.tan(ang), slope = half / Math.cos(ang), top = 0.1 + H;
+    for (const sgn of [-1, 1]) {
+      P('box', x, z, yaw, 0, top + rise / 2 + 0.05, sgn * half / 2, W + 0.4, 0.1, slope, roof, 0, this.solid, -sgn * ang, 0);
+      for (let k = 1; k <= 3; k++) {
+        const t = k / 4, ly = top + 0.05 + rise * (1 - t) + 0.06, lz = sgn * half * t;
+        P('box', x, z, yaw, 0, ly, lz, W + 0.42, 0.03, 0.05, line, 0, this.solid, -sgn * ang, 0);
+      }
+    }
+    P('box', x, z, yaw, 0, top + rise + 0.07, 0, W + 0.46, 0.08, 0.14, dark);
+    for (const sx of [-1, 1]) P('pyr', x, z, yaw + Math.PI / 2, 0, top + rise / 2, sx * W / 2, D, rise, 0.04, wall, 0, this.solid);
+    // Chimney and a blank wooden sign by the path.
+    P('box', x, z, yaw, -0.8, top + rise * 0.8, 0.35, 0.24, 0.6, 0.24, [0.7, 0.42, 0.32]);
+    P('box', x, z, yaw, -1.55, 0.3, f - 0.45, 0.06, 0.6, 0.06, trim);
+    P('box', x, z, yaw, -1.55, 0.55, f - 0.47, 0.5, 0.3, 0.05, [0.86, 0.72, 0.46]);
+  }
+
+  /**
+   * A tall building in the enemy city: three storeys of pale brick with rows
+   * of white-framed windows, a grey crosshatch roof inside a parapet, and a
+   * door under an awning.
+   */
+  drawCityBlock(P, x, z, yaw, i) {
+    const W = 2.6, D = 2.0, H = 3.1, f = -D / 2, floors = 3;
+    const brick = [0.93, 0.82, 0.56], course = [0.8, 0.64, 0.4], frame = [0.98, 0.97, 0.93], glass = [0.22, 0.28, 0.36];
+    const accent = [[0.94, 0.5, 0.2], [0.3, 0.55, 0.8], [0.8, 0.3, 0.34], [0.36, 0.66, 0.5]][i % 4];
+    P('box', x, z, yaw, 0, 0.05, 0, W + 0.3, 0.1, D + 0.3, [0.62, 0.6, 0.56]);
+    P('box', x, z, yaw, 0, 0.1 + H / 2, 0, W, H, D, brick);
+    const fh = H / floors;
+    for (let fl = 0; fl < floors; fl++) {
+      const y0 = 0.1 + fl * fh;
+      // A string course between floors, and brick courses on the front.
+      if (fl) P('box', x, z, yaw, 0, y0, 0, W + 0.06, 0.07, D + 0.06, course);
+      for (let k = 1; k < 4; k++) P('box', x, z, yaw, 0, y0 + k * fh / 4, f - 0.01, W, 0.02, 0.02, course);
+      for (let wn = 0; wn < 5; wn++) {
+        const wx = -1.0 + wn * 0.5;
+        if (fl === 0 && (wn === 1 || wn === 2)) continue; // the door goes here
+        P('box', x, z, yaw, wx, y0 + fh * 0.55, f - 0.02, 0.36, 0.48, 0.04, frame);
+        P('box', x, z, yaw, wx, y0 + fh * 0.55, f - 0.04, 0.26, 0.38, 0.03, glass, 0.12);
+        P('box', x, z, yaw, wx, y0 + fh * 0.55, f - 0.05, 0.26, 0.04, 0.02, frame);
+      }
+      for (const sx of [-1, 1]) for (let wn = 0; wn < 3; wn++) {
+        P('box', x, z, yaw, sx * (W / 2 + 0.01), y0 + fh * 0.55, -0.6 + wn * 0.6, 0.04, 0.48, 0.36, frame);
+        P('box', x, z, yaw, sx * (W / 2 + 0.03), y0 + fh * 0.55, -0.6 + wn * 0.6, 0.03, 0.38, 0.26, glass, 0.12);
+      }
+    }
+    // Door, awning and a blank shop sign above it.
+    P('box', x, z, yaw, -0.25, 0.1 + 0.42, f - 0.03, 0.56, 0.84, 0.05, [0.48, 0.3, 0.16]);
+    P('box', x, z, yaw, -0.25, 0.1 + 0.42, f - 0.05, 0.04, 0.76, 0.03, [0.3, 0.18, 0.1]);
+    P('box', x, z, yaw, -0.25, 0.98, f - 0.2, 0.9, 0.06, 0.4, accent, 0, this.solid, 0.25, 0);
+    P('box', x, z, yaw, -0.25, 1.2, f - 0.03, 0.9, 0.2, 0.04, frame);
+    P('box', x, z, yaw, -0.25, 1.2, f - 0.05, 0.7, 0.06, 0.02, accent);
+    // Parapet and crosshatch roof.
+    const top = 0.1 + H;
+    P('box', x, z, yaw, 0, top + 0.08, 0, W + 0.14, 0.16, D + 0.14, [0.86, 0.84, 0.78]);
+    this.lattice(x, z, yaw, top + 0.18, W - 0.12, D - 0.12, [0.36, 0.38, 0.42], [0.6, 0.62, 0.67]);
+    P('box', x, z, yaw, 0.7, top + 0.45, 0.4, 0.5, 0.5, 0.5, [0.7, 0.7, 0.7]);
+  }
+
+  /**
+   * The Grove Gym as a six-storey pagoda in a gold and cream palette: a
+   * checkered plinth, storeys with dotted lattice panels and dark corner posts,
+   * stepped, striped eaves on every storey and a spire of stacked diamonds.
+   */
+  drawPagoda(P, x, z, yaw, el, open) {
+    const gold = [0.86, 0.66, 0.3], deep = [0.6, 0.42, 0.18], line = [0.28, 0.22, 0.14], cream = [0.96, 0.94, 0.68], dot = [0.82, 0.58, 0.24];
+    // Plinth: two steps with a checker band on the front.
+    P('box', x, z, yaw, 0, 0.12, 0, 4.0, 0.24, 4.0, deep);
+    P('box', x, z, yaw, 0, 0.34, 0, 3.6, 0.2, 3.6, gold);
+    for (let k = 0; k < 12; k++) P('box', x, z, yaw, -1.65 + k * 0.3, 0.34, -1.81, 0.15, 0.1, 0.02, line);
+    for (let k = 0; k < 12; k++) P('box', x, z, yaw, -1.5 + k * 0.3, 0.29, -1.81, 0.15, 0.1, 0.02, line);
+    const storeys = 6, sh = 0.95;
+    let y = 0.44;
+    for (let i = 0; i < storeys; i++) {
+      const w = 2.9 - i * 0.24, h = i === 0 ? 1.15 : sh, f = -w / 2;
+      P('box', x, z, yaw, 0, y + h / 2, 0, w, h, w, cream, 0.35);
+      // Corner posts and a rail under the eaves.
+      for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) P('box', x, z, yaw, cx * w / 2, y + h / 2, cz * w / 2, 0.12, h, 0.12, line);
+      P('box', x, z, yaw, 0, y + h - 0.05, 0, w + 0.06, 0.08, w + 0.06, deep);
+      // Dotted lattice panel (a zigzag of dots) on the front and sides.
+      const n = Math.max(4, Math.round(w / 0.32)), py = y + (i === 0 ? h * 0.62 : h * 0.45);
+      for (let k = 0; k < n; k++) {
+        const t = -w / 2 + 0.2 + (k + 0.5) * ((w - 0.4) / n), dy = k % 2 ? 0.09 : -0.09;
+        P('box', x, z, yaw, t, py + dy, f - 0.01, 0.09, 0.09, 0.02, dot, 0.3);
+        P('box', x, z, yaw, -w / 2 - 0.01, py + dy, t, 0.02, 0.07, 0.07, dot, 0.3);
+        P('box', x, z, yaw, w / 2 + 0.01, py + dy, t, 0.02, 0.07, 0.07, dot, 0.3);
+      }
+      y += h;
+      // Stepped eaves: wide at the bottom, striped light and dark.
+      for (let k = 0; k < 4; k++) {
+        const rw = w + 0.62 - k * 0.16, rh = 0.07;
+        P('box', x, z, yaw, 0, y + k * rh + rh / 2, 0, rw, rh, rw, k % 2 ? line : gold);
+      }
+      y += 4 * 0.07;
+    }
+    // Spire: a post with stacked diamonds.
+    P('box', x, z, yaw, 0, y + 0.1, 0, 0.7, 0.2, 0.7, gold);
+    P('cyl', x, z, yaw, 0, y + 0.6, 0, 0.07, 1.0, 0.07, deep);
+    for (let k = 0; k < 4; k++) {
+      const sz = 0.32 - k * 0.05, cy = y + 0.45 + k * 0.32;
+      P('pyr', x, z, yaw, 0, cy, 0, sz, sz * 0.8, sz, [0.95, 0.86, 0.3], 0.15);
+      P('pyr', x, z, yaw, 0, cy, 0, sz, -sz * 0.8, sz, [0.95, 0.86, 0.3], 0.15);
+    }
+    // Double door on the ground storey, with the element emblem above it.
+    P('box', x, z, yaw, 0, 0.44 + 0.38, -1.52, 0.8, 0.76, 0.05, line);
+    for (const dx of [-0.18, 0.18]) P('box', x, z, yaw, dx, 0.44 + 0.36, -1.55, 0.3, 0.66, 0.03, deep);
+    P('ball', x, z, yaw, 0, 1.42, -1.53, 0.36, 0.36, 0.12, el, open ? 0.9 : 0.1);
+    if (open) P('ball', x, z, yaw, 0, 1.42, -1.7, 1.0, 1.0, 1.0, el.map((v) => v * 0.25), 0, this.glow);
   }
 
   drawProjectiles(s, alpha, now) {

@@ -20,6 +20,13 @@ export const BEACONS = [[12, 84], [84, 12]];
 export const LODGES = [[6, 90], [90, 6]];
 export const WAYSTATIONS = [[29, 29], [67, 67]];
 export const SHRINE = [48, 48];
+// Town buildings around team 0's base (reflected for team 1): [x, y, w, d] in tiles, x/y the
+// top-left cell. Each viewer sees their own base as a village of houses and the enemy's as a city.
+const TOWN0 = [[15, 74, 3, 3], [19, 77, 3, 3], [3, 76, 3, 3], [16, 89, 3, 3]];
+export const TOWN = [
+  ...TOWN0.map(([x, y, w, d]) => ({ team: 0, x, y, w, d })),
+  ...TOWN0.map(([x, y, w, d]) => ({ team: 1, x: N - x - w, y: N - y - d, w, d })),
+];
 // Gyms: two on each side (index into GYMS in defs.js).
 export const GYM_SPOTS = [
   { gym: 2, at: [23, 55] }, { gym: 1, at: [42, 73] },
@@ -172,6 +179,7 @@ export function buildMap() {
   for (const t of towers) foot(t.tx, t.ty, 1);
   for (const [x, y] of BEACONS) foot(x, y, 2);
   for (const g of GYM_SPOTS) foot(g.at[0], g.at[1] - 3, 2); // the gym hall sits at the back of its clearing
+  for (const b of TOWN) for (let y = b.y; y < b.y + b.d; y++) for (let x = b.x; x < b.x + b.w; x++) blocked[y * N + x] = B_BUILDING;
   // Fill pockets that can't be reached from team 0's base.
   const seen = new Uint8Array(N * N), q = [];
   const s0 = LODGES[0][1] * N + LODGES[0][0];
@@ -189,6 +197,7 @@ export function buildMap() {
   const sub = ([x, y]) => [Math.round(x * T), Math.round(y * T)];
   cached = {
     W: N, H: N, blocked, kind, lanes, towers,
+    town: TOWN.map((b) => ({ ...b })),
     beacons: BEACONS.map(sub), lodges: LODGES.map(sub), waystations: WAYSTATIONS.map(sub), shrine: sub(SHRINE),
     gyms: GYM_SPOTS.map((g, i) => ({ id: i, gym: g.gym, x: g.at[0] * T, y: g.at[1] * T, hallX: g.at[0] * T, hallY: (g.at[1] - 3) * T })),
     groves: GROVES.map((g, i) => ({ id: i, tier: g.tier, pool: g.pool, side: g.side, x: Math.round(g.at[0] * T), y: Math.round(g.at[1] * T), r: Math.round((g.tier === 2 ? 5 : g.tier === 3 ? 6 : 4) * T) })),
