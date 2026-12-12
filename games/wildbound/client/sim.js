@@ -8,13 +8,16 @@ import {
   T, S, MAP, TEAM_SIZE, PARTY, STORAGE, BAG, MAX_LEVEL, MOVE_LEVELS, SPECIES, MOVES, MV, ITEMS, IT, GYMS, RARITY,
   matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, ORB_RANGE,
   THROW_RANGE, RECALL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
-  FIRST_WAVE, TOWER, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
-  LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget,
+  FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
+  LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
+  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME,
 } from './defs.js';
 import { buildMap } from './map.js';
 import { decodeCmd, C, ORD } from './cmd.js';
 
-export const K_TAMER = 0, K_CRIT = 1, K_TOWER = 2, K_BEACON = 3, K_LODGE = 4;
+export const K_TAMER = 0, K_CRIT = 1, K_TRAINER = 2, K_ACADEMY = 3, K_BEACON = 4, K_LODGE = 5;
+// Kinds below K_ACADEMY move; K_ACADEMY and up are structures.
+export const TR_REST = 0, TR_MARCH = 1, TR_RETURN = 2;   // lane trainer states
 export const R_PARTY = 0, R_LANE = 1, R_WILD = 2, R_GYM = 3;
 export const WILD = -1, GYM_TEAM = -2, NEUTRAL = -3;
 
@@ -44,44 +47,61 @@ const ev = (s, o) => s.events.push(o);
 
 /**
  * params: {seed, starters: [species per player slot, -1 = random] or starterPicks: [index into STARTERS],
- * difficulty: 0-2}.
- * Every player is a Tamer (team 0); bots fill to four. The Rivals (team 1) are four CPU tamers.
+ * looks: [0-15 per slot], difficulty: 0-2, size: tamers per side (spectating; default = players)}.
+ * Every player is a Tamer (team 0); the Umbral Four (team 1) field one CPU tamer per player.
+ * With size above the player count, bots fill team 0 too (bot-only matches).
  */
 export function init(params, slots) {
   const map = buildMap();
   const p = params || {};
-  const n = Math.max(1, Math.min(TEAM_SIZE, slots ? slots.length : (p.starters ? p.starters.length : 1)));
+  const humans = slots ? slots.length : (p.starters ? p.starters.length : 1);
+  const size = clampi(p.size || humans, 1, TEAM_SIZE);
+  const n = Math.min(humans, size);
   const s = {
     tick: 0, rng: (p.seed >>> 0) || 1, over: false, winner: -1, nextId: 1, diff: clampi(p.difficulty ?? 1, 0, 2),
     ents: [], byId: new Map(), projs: [], zones: [], events: [], tamers: [], players: [],
     teams: [0, 1].map(() => ({ badges: [0, 0, 0, 0], kos: 0, towers: 0, catches: 0 })),
     groves: map.groves.map((g) => ({ alive: 0, respawnAt: g.tier === 3 ? sec(LEGEND_FIRST) : sec(4 + g.tier * 25) })),
     gyms: map.gyms.map(() => ({ open: 1, won: [0, 0], reopenAt: 0, left: 0, level: 0 })),
-    waveAt: sec(FIRST_WAVE), wave: 0,
+    waveAt: sec(FIRST_WAVE), wave: 0, size,
     // Teams whose bots stay home (a tutorial can hold the rivals back).
     passive: [],
   };
   for (let t = 0; t < 2; t++) {
-    for (let k = 0; k < TEAM_SIZE; k++) {
+    for (let k = 0; k < size; k++) {
       const slot = t === 0 && k < n ? k : -1;
       // starters: species ids; starterPicks: indices into STARTERS (from the lobby); -1 = random.
       const sp = slot >= 0 && p.starters ? p.starters[slot] : -1, sk = slot >= 0 && p.starterPicks ? p.starterPicks[slot] : -1;
-      const pick = sp >= 0 ? sp : sk >= 0 && sk < STARTERS.length ? STARTERS[sk] : STARTERS[randInt(s, STARTERS.length)];
-      const tm = spawnTamer(s, t, t * TEAM_SIZE + k, slot);
-      const level = t === 1 ? 2 + (s.diff === 2 ? 1 : 0) : 2;
+      let pick = sp >= 0 ? sp : sk >= 0 && sk < STARTERS.length ? STARTERS[sk] : STARTERS[randInt(s, STARTERS.length)];
+      // Looks: the player's choice, else one template each.
+      const lk = slot >= 0 && p.looks ? p.looks[slot] : -1;
+      let look = lk >= 0 && lk < LOOKS.rival ? lk : (k % LOOKS.templates) * LOOKS.palettes + (t === 0 && slot < 0 ? 1 : 0);
+      // The Umbral Four bring stronger starters.
+      if (t === 1) { pick = SPECIES_BY_NAME[RIVALS[k].starters[s.diff]]; look = LOOKS.rival + k; }
+      const tm = spawnTamer(s, t, k, slot, look);
+      const level = t === 1 && s.diff >= 1 ? 3 : 2;
       addToParty(s, tm, newCritter(s, pick, level, t, R_PARTY));
       if (slot >= 0) s.players[slot] = { slot, team: t, tamer: tm.id, left: false };
     }
   }
   for (const tw of map.towers) {
-    const e = addEnt(s, { kind: K_TOWER, team: tw.team, x: tw.tx * T, y: tw.ty * T, radius: tiles(TOWER.radius) });
+    const e = addEnt(s, { kind: K_ACADEMY, team: tw.team, x: tw.tx * T, y: tw.ty * T, radius: tiles(ACADEMY.radius) });
     e.lane = tw.lane; e.tier = tw.tier;
-    e.maxhp = e.hp = TOWER.hp[tw.tier - 1]; e.def = TOWER.def;
+    e.maxhp = e.hp = ACADEMY.hp[tw.tier - 1]; e.def = ACADEMY.def;
   }
   map.beacons.forEach(([x, y], t) => {
     const e = addEnt(s, { kind: K_BEACON, team: t, x, y, radius: tiles(BEACON.radius) });
     e.maxhp = e.hp = BEACON.hp; e.def = BEACON.def;
   });
+  // Lane trainers, resting in their academies until the first wave is called.
+  for (const ac of s.ents) {
+    if (ac.kind !== K_ACADEMY) continue;
+    const n0 = ac.tier === 1 ? LANE_TRAINERS - (LANE_TRAINERS >> 1) : LANE_TRAINERS >> 1;
+    for (let i = 0; i < n0; i++) {
+      const tr = addEnt(s, { kind: K_TRAINER, team: ac.team, x: ac.x, y: ac.y, radius: tiles(TRAINER.radius), on: false });
+      Object.assign(tr, { home: ac.id, lane: ac.lane, state: TR_REST, restUntil: 0, crit: 0, unit: (i + ac.tier) % 2, look: ac.team ? LOOKS.heir : LOOKS.cadet, path: null, pathGoal: null, pathAt: 0, goal: 0 });
+    }
+  }
   map.lodges.forEach(([x, y], t) => addEnt(s, { kind: K_LODGE, team: t, x, y, radius: tiles(1.6), base: true }));
   map.waystations.forEach(([x, y]) => addEnt(s, { kind: K_LODGE, team: NEUTRAL, x, y, radius: tiles(1.4), base: false }));
   map.gyms.forEach((_, i) => openGym(s, i));
@@ -101,12 +121,12 @@ function addEnt(s, o) {
 }
 export const get = (s, id) => (id ? s.byId.get(id) : undefined);
 
-function spawnTamer(s, team, idx, slot) {
+function spawnTamer(s, team, k, slot, look) {
   const [lx, ly] = buildMap().lodges[team];
-  const k = idx % TEAM_SIZE, off = (k - 1) * 90;
+  const idx = s.tamers.length, off = (k - 1) * 90;
   const e = addEnt(s, { kind: K_TAMER, team, x: lx + (team ? -1 : 1) * (130 + off), y: ly + (team ? 1 : -1) * (130 - off), radius: tiles(TAMER.radius) });
   Object.assign(e, {
-    idx, ctrl: slot, human: slot >= 0, look: idx, gold: START_GOLD, goldAcc: 0,
+    idx, k, ctrl: slot, human: slot >= 0, look, gold: START_GOLD, goldAcc: 0,
     bag: [{ it: IT.LURE, n: 3 }, { it: IT.POTION, n: 2 }, null, null, null, null],
     party: [], storage: [], respawnAt: 0, kos: 0, catches: 0, deaths: 0, orbAt: 0,
     order: null, path: null, pathGoal: null, pathAt: 0,
@@ -288,6 +308,7 @@ function stepTowards(e, tx, ty, speed) {
   return false;
 }
 function speedOf(s, e) {
+  if (e.kind === K_TRAINER) return TRAINER.spd;
   if (e.kind === K_TAMER) {
     let b = 0;
     for (const it of e.bag) if (it && ITEMS[it.it].spd) b += ITEMS[it.it].spd;
@@ -323,17 +344,17 @@ const isUnit = (e) => e.kind === K_TAMER || e.kind === K_CRIT;
 
 /** Structures are protected until the one in front falls: outer → inner → beacon. */
 export function isProtected(s, e) {
-  if (e.kind === K_TOWER) {
+  if (e.kind === K_ACADEMY) {
     if (e.tier === 1) return false;
-    return s.ents.some((o) => o.kind === K_TOWER && o.alive && o.team === e.team && o.lane === e.lane && o.tier === 1);
+    return s.ents.some((o) => o.kind === K_ACADEMY && o.alive && o.team === e.team && o.lane === e.lane && o.tier === 1);
   }
-  if (e.kind === K_BEACON) return !s.ents.some((o) => o.kind === K_TOWER && !o.alive && o.team === e.team && o.tier === 2);
+  if (e.kind === K_BEACON) return !s.ents.some((o) => o.kind === K_ACADEMY && !o.alive && o.team === e.team && o.tier === 2);
   return e.kind === K_LODGE;
 }
 function targetable(s, a, b) {
   if (!b || !b.alive || !b.on || b.capture || !hostile(a, b)) return false;
-  if (b.kind === K_LODGE) return false;
-  if ((b.kind === K_TOWER || b.kind === K_BEACON) && isProtected(s, b)) return false;
+  if (b.kind === K_LODGE || b.kind === K_TRAINER) return false;
+  if ((b.kind === K_ACADEMY || b.kind === K_BEACON) && isProtected(s, b)) return false;
   return true;
 }
 
@@ -347,14 +368,15 @@ function critDamage(s, src, t, pow, el) {
   let dmg = div(div(pow * atk, 50) * 100, 100 + 2 * def);
   const mult = t.kind === K_CRIT && el >= 0 ? matchup(el, t.el) : 100;
   // Critters hit structures a little softer; tamers are fragile.
-  if (t.kind === K_TOWER || t.kind === K_BEACON) dmg = div(dmg * 70, 100);
+  if (t.kind === K_ACADEMY || t.kind === K_BEACON) dmg = div(dmg * 70, 100);
+  if (t.kind === K_BEACON && minutes(s) >= OVERTIME) dmg = div(dmg * 150, 100);
   return { dmg: imax(1, div(dmg * mult, 100)), mult };
 }
 
 /** Apply damage (already computed) to t from src. */
 function hurt(s, src, t, dmg, mult = 100) {
   if (!t.alive || !t.on || t.capture) return 0;
-  if ((t.kind === K_TOWER || t.kind === K_BEACON) && isProtected(s, t)) return 0;
+  if ((t.kind === K_ACADEMY || t.kind === K_BEACON) && isProtected(s, t)) return 0;
   if (t.shield > 0 && s.tick < t.shieldUntil) {
     const a = imin(t.shield, dmg);
     t.shield -= a; dmg -= a;
@@ -420,6 +442,7 @@ function kill(s, t, src) {
     ev(s, { k: 'ko', id: t.id, by: src ? src.id : 0, role: t.role, species: t.species, x: t.x, y: t.y, owner: t.owner, team: t.team });
     if (t.role === R_PARTY) { faint(s, t); return; }
     t.alive = false; t.on = false;
+    if (t.role === R_LANE) trainerLost(s, t);
     if (t.role === R_WILD) groveLost(s, t);
     if (t.role === R_GYM) gymLost(s, t, team);
     return;
@@ -434,10 +457,10 @@ function kill(s, t, src) {
     ev(s, { k: 'down', id: t.id, by: src ? src.id : 0, team: t.team });
     return;
   }
-  if (t.kind === K_TOWER || t.kind === K_BEACON) {
+  if (t.kind === K_ACADEMY || t.kind === K_BEACON) {
     t.alive = false; t.on = false;
     const other = 1 - t.team;
-    if (t.kind === K_TOWER) {
+    if (t.kind === K_ACADEMY) {
       s.teams[other].towers++;
       for (const tm of s.tamers) if (tm.team === other) addGold(s, tm, BOUNTY.tower);
       ev(s, { k: 'tower', id: t.id, team: t.team, lane: t.lane });
@@ -1052,8 +1075,8 @@ function stepTamer(s, tm) {
 }
 
 function stepTower(s, e) {
-  const dmg = (e.kind === K_BEACON ? BEACON.dmg : TOWER.dmg) + TOWER.dmgGrow * minutes(s);
-  const range = tiles(e.kind === K_BEACON ? BEACON.range : TOWER.range);
+  const dmg = (e.kind === K_BEACON ? BEACON.dmg : ACADEMY.dmg) + ACADEMY.dmgGrow * minutes(s);
+  const range = tiles(e.kind === K_BEACON ? BEACON.range : ACADEMY.range);
   if (s.tick < e.atkAt) return;
   let t = get(s, e.tgt);
   if (!t || !targetable(s, e, t) || !within(e, t, range + t.radius) || (s.tick + e.id) % 10 === 0) {
@@ -1067,7 +1090,7 @@ function stepTower(s, e) {
     e.tgt = t ? t.id : 0;
   }
   if (!t) return;
-  e.atkAt = s.tick + sec(TOWER.cd);
+  e.atkAt = s.tick + sec(ACADEMY.cd);
   s.projs.push({ k: 'tshot', x: e.x, y: e.y, px: e.x, py: e.y, src: e.id, tgt: t.id, speed: 90, dmg, team: e.team });
   ev(s, { k: 'tatk', id: e.id, tgt: t.id });
 }
@@ -1086,7 +1109,7 @@ function stepLodge(s, l) {
       else heal(e, div(e.maxhp, 12));
     }
   }
-  if (l.base) for (const o of s.ents) {
+  if (l.base && minutes(s) < OVERTIME) for (const o of s.ents) {
     if (o.team === l.team || o.team < 0 || !isUnit(o) || !o.on || !within(o, l, tiles(9))) continue;
     hurt(s, null, o, imax(30, div(o.maxhp, 6)));
   }
@@ -1094,18 +1117,85 @@ function stepLodge(s, l) {
 
 // --- world: waves, groves, gyms -------------------------------------------------------------------------
 
+/** A wave is called: every rested lane trainer marches out with a fresh critter. */
 function spawnWave(s) {
   s.wave++;
-  const map = buildMap(), L = LANE_LEVEL(minutes(s));
-  for (let team = 0; team < 2; team++) for (let lane = 0; lane < 2; lane++) {
-    const pts = map.lanes[lane], start = team === 0 ? pts[0] : pts[pts.length - 1];
-    const kinds = [LANE_UNITS.melee, LANE_UNITS.melee, LANE_UNITS.melee, LANE_UNITS.ranged, LANE_UNITS.ranged];
-    if (s.wave % 3 === 0) kinds.push(LANE_UNITS.siege);
-    kinds.forEach((name, k) => {
-      const [x, y] = openNear(start[0] + ((k % 3) - 1) * 70, start[1] + ((k / 3) | 0) * 70 * (team ? -1 : 1));
-      const e = newCritter(s, SPECIES_BY_NAME[name], L, team, R_LANE, x, y);
-      e.lane = lane; e.wp = 1;
-    });
+  const L0 = LANE_LEVEL(minutes(s));
+  for (const tr of s.ents) {
+    if (tr.kind !== K_TRAINER || tr.state !== TR_REST || s.tick < tr.restUntil) continue;
+    const L = L0 + ACADEMY_LEVEL * s.teams[tr.team].towers;
+    const home = get(s, tr.home);
+    if (!home) continue;
+    // Step out of the door on the lane side, and send the critter out ahead.
+    const pts = buildMap().lanes[tr.lane];
+    const wp = nearestWaypoint(tr.team, pts, home.x, home.y);
+    const ahead = pts[tr.team === 0 ? imin(pts.length - 1, wp + 1) : imax(0, pts.length - 2 - wp)];
+    const [x, y] = openNear(home.x + div((ahead[0] - home.x) * 25, 100) + randInt(s, 60) - 30, home.y + div((ahead[1] - home.y) * 25, 100) + randInt(s, 60) - 30);
+    tr.x = tr.px = x; tr.y = tr.py = y; tr.on = true; tr.state = TR_MARCH; tr.path = null;
+    const [cx, cy] = openNear(x + div((ahead[0] - x) * 12, 100), y + div((ahead[1] - y) * 12, 100));
+    const e = newCritter(s, SPECIES_BY_NAME[LANE_UNITS[tr.unit]], L, tr.team, R_LANE, cx, cy);
+    e.lane = tr.lane; e.wp = wp + 1; e.trainer = tr.id;
+    e.stunUntil = s.tick + sec(0.4);
+    tr.crit = e.id;
+    ev(s, { k: 'out', id: e.id, owner: tr.id, x0: x, y0: y, x: cx, y: cy });
+  }
+}
+/** Index (counted from this team's end of the lane) of the waypoint nearest (x, y). */
+function nearestWaypoint(team, pts, x, y) {
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const [px, py] = pts[team === 0 ? i : pts.length - 1 - i], dx = px - x, dy = py - y, d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+/** A lane critter was knocked out: its trainer calls it back and heads home. */
+function trainerLost(s, e) {
+  const tr = get(s, e.trainer);
+  if (!tr || tr.crit !== e.id) return;
+  tr.crit = 0; tr.state = TR_RETURN; tr.path = null; tr.goal = 0;
+}
+/** Where a trainer rests: its home academy if it stands, else the nearest academy of its side, else the base. */
+function restPlace(s, tr) {
+  const home = get(s, tr.home);
+  if (home && home.alive && home.kind === K_ACADEMY) return home;
+  let best = null, bd = Infinity;
+  for (const o of s.ents) {
+    if (o.kind !== K_ACADEMY || !o.alive || o.team !== tr.team) continue;
+    const d = dist2(o, tr);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best || s.ents.find((o) => o.kind === K_BEACON && o.team === tr.team);
+}
+function stepTrainer(s, tr) {
+  if (tr.state === TR_REST) {
+    // The academy fell while we rested: walk out of the rubble to the next one.
+    const home = get(s, tr.home);
+    if (home && !home.alive) {
+      const [x, y] = openNear(home.x + (tr.team ? -1 : 1) * tiles(1.5), home.y + (tr.team ? 1 : -1) * tiles(1.5));
+      tr.x = tr.px = x; tr.y = tr.py = y; tr.on = true; tr.state = TR_RETURN; tr.goal = 0; tr.path = null;
+    }
+    return;
+  }
+  if (tr.state === TR_MARCH) {
+    const c = get(s, tr.crit);
+    if (!c || !c.alive) { tr.crit = 0; tr.state = TR_RETURN; tr.goal = 0; return; }
+    // Keep a little behind the critter, on our side of it.
+    const L = buildMap().lanes[tr.lane], back = L[tr.team === 0 ? 0 : L.length - 1];
+    const dx = back[0] - c.x, dy = back[1] - c.y, d = isqrt(dx * dx + dy * dy) || 1, f = tiles(TRAINER.follow);
+    const fx = c.x + div(dx * f, d), fy = c.y + div(dy * f, d);
+    if (!within(tr, { x: fx, y: fy }, tiles(0.6))) moveTo(s, tr, fx, fy, tiles(0.4));
+    return;
+  }
+  if (tr.state === TR_RETURN) {
+    const r = restPlace(s, tr);
+    if (!r) return;
+    if (tr.goal !== r.id) { tr.goal = r.id; tr.path = null; }
+    if (moveTo(s, tr, r.x, r.y, r.radius + tiles(0.6)) || within(tr, r, r.radius + tiles(0.9))) {
+      tr.on = false; tr.state = TR_REST; tr.restUntil = s.tick + sec(TRAINER.rest); tr.path = null;
+      if (tr.home !== r.id) { tr.home = r.id; if (r.kind === K_ACADEMY) tr.lane = r.lane; }
+      ev(s, { k: 'home', id: tr.id });
+    }
   }
 }
 
@@ -1297,7 +1387,7 @@ function botThink(s, tm) {
     if (leg && tm.party.length + tm.storage.length < PARTY + STORAGE) { B.quarry = leg.id; B.quarryAt = s.tick + sec(60); return; }
   }
   // Otherwise push a lane: roles 0/2 west, 1/3 south.
-  const lane = B.role % 2;
+  const lane = s.size === 1 ? div(m, 3) % 2 : B.role % 2;
   const f = laneFront(s, tm, lane);
   const back = tm.team === 0 ? 1 : -1;
   const L = buildMap().lanes[lane];
@@ -1306,8 +1396,8 @@ function botThink(s, tm) {
   if (!within(tm, { x: tx, y: ty }, tiles(3))) botMove(s, tm, tx, ty);
   // Retreat from enemy towers when nothing of ours is tanking.
   for (const t of s.ents) {
-    if (t.kind !== K_TOWER || !t.alive || t.team === tm.team || !within(t, tm, tiles(TOWER.range + 1))) continue;
-    const tanks = s.ents.some((o) => o.kind === K_CRIT && o.role === R_LANE && o.team === tm.team && o.on && within(o, t, tiles(TOWER.range)));
+    if (t.kind !== K_ACADEMY || !t.alive || t.team === tm.team || !within(t, tm, tiles(ACADEMY.range + 1))) continue;
+    const tanks = s.ents.some((o) => o.kind === K_CRIT && o.role === R_LANE && o.team === tm.team && o.on && within(o, t, tiles(ACADEMY.range)));
     if (!tanks) { botMove(s, tm, L[tm.team === 0 ? 1 : L.length - 2][0], L[tm.team === 0 ? 1 : L.length - 2][1]); for (const e of out(s, tm)) e.order = null; }
   }
 }
@@ -1325,6 +1415,7 @@ export function step(s, cmds) {
   for (const e of s.ents) { e.px = e.x; e.py = e.y; }
   if (cmds) for (const c of cmds) applyCommand(s, c.slot, c.data);
   if (s.tick >= s.waveAt) { spawnWave(s); s.waveAt += sec(WAVE_EVERY); }
+  if (s.tick === sec(OVERTIME * 60)) ev(s, { k: 'overtime' });
   const map = buildMap();
   s.groves.forEach((G, i) => {
     if (G.alive || !G.respawnAt || s.tick < G.respawnAt) return;
@@ -1345,13 +1436,14 @@ export function step(s, cmds) {
     if (!e.alive) continue;
     switch (e.kind) {
       case K_TAMER: stepTamer(s, e); break;
+      case K_TRAINER: stepTrainer(s, e); break;
       case K_CRIT:
         if (!e.on || e.capture) break;
         if (e.role === R_PARTY) stepPartyCritter(s, e);
         else if (e.role === R_LANE) stepLaneCritter(s, e);
         else stepNeutralCritter(s, e);
         break;
-      case K_TOWER: case K_BEACON: stepTower(s, e); break;
+      case K_ACADEMY: case K_BEACON: stepTower(s, e); break;
       case K_LODGE: stepLodge(s, e); break;
     }
   }

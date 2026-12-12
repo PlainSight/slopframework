@@ -4,10 +4,10 @@
 // Buildings, projectiles and effects are low-poly parts (parts.js); long grass
 // and trees are instanced meshes; fog of war is a dark sheet over the ground.
 import { Mesh, MeshBuilder, Camera, PixelImage, SpriteAtlas, SpriteBatch3D } from '../lib/slop/index.js';
-import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, TOWER, SPECIES } from './defs.js';
+import { T, MAP, TEAM_COLORS, ELEMENTS, MOVES, MV, GYMS, ACADEMY, SPECIES, LOOKS } from './defs.js';
 import { buildMap, cellNoise, C_RIVER, C_CLEARING, C_TALL, B_TREE } from './map.js';
 import { Heights, terrainData, MARGIN, WATER } from './terrain.js';
-import { K_TAMER, K_CRIT, K_TOWER, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL } from './sim.js';
+import { K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL } from './sim.js';
 import { PartBatch } from './parts.js';
 import { paintAll } from './art.js';
 
@@ -17,6 +17,10 @@ export const TEAM_RGB = TEAM_COLORS.map(hex);
 export const EL_RGB = ELEMENTS.map((e) => hex(e.color));
 /** World units per sprite pixel. */
 export const CRIT_SCALE = 1 / 24, TAMER_SCALE = 1 / 19;
+/** Sprite scale for a person: the Umbral Four loom larger, lane trainers are kids. */
+export const personScale = (look) => TAMER_SCALE * (look >= LOOKS.rival && look < LOOKS.gym ? 1.2 : look >= LOOKS.cadet ? 0.8 : 1);
+// The camera looks along FWD (into the screen); RIGHT is screen right (both on the ground plane).
+const FWD = [Math.SQRT1_2, -Math.SQRT1_2], RIGHT = [Math.SQRT1_2, Math.SQRT1_2];
 
 // --- camera -----------------------------------------------------------------------------------------
 
@@ -77,8 +81,8 @@ export class Fog {
     this.vis.fill(0);
     if (team < 0) { this.vis.fill(1); return; }
     for (const e of s.ents) {
-      if (!e.alive || e.team !== team || (!e.on && e.kind <= K_CRIT)) continue;
-      const r = e.kind === K_TAMER ? 9 : e.kind === K_CRIT ? 7 : e.kind === K_LODGE ? 11 : 9;
+      if (!e.alive || e.team !== team || (!e.on && e.kind <= K_TRAINER)) continue;
+      const r = e.kind === K_TAMER ? 9 : e.kind === K_CRIT ? 7 : e.kind === K_TRAINER ? 5 : e.kind === K_LODGE ? 11 : 9;
       const cx = e.x / T, cy = e.y / T;
       for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(N - 1, Math.ceil(cy + r)); y++) {
         for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(N - 1, Math.ceil(cx + r)); x++) {
@@ -241,14 +245,15 @@ export class Scene {
         case 'ko': {
           if (!fog.sees(e.x, e.y)) break;
           const a = this.anim.get(e.id);
-          this.ghosts.push({ frame: 'c' + e.species, x: e.x / T, z: e.y / T, flip: a ? a.flip : false, t0: now, dur: 0.7, kind: 'ko', scale: CRIT_SCALE });
+          this.ghosts.push({ frame: (a && a.back ? 'cb' : 'c') + e.species, x: e.x / T, z: e.y / T, flip: a ? a.flip : false, t0: now, dur: 0.7, kind: 'ko', scale: CRIT_SCALE });
           this.burst(e.x / T, 0.5, e.y / T, 12, [1, 1, 1], 0.07, 2);
           break;
         }
         case 'recall': {
           const c = s.byId.get(e.id); if (!c) break;
           const a = this.anim.get(e.id);
-          this.ghosts.push({ frame: 'c' + c.species, x: e.x / T, z: e.y / T, flip: a ? a.flip : false, t0: now, dur: 0.35, kind: 'recall', scale: CRIT_SCALE, team: c.team });
+          this.ghosts.push({ frame: (a && a.back ? 'cb' : 'c') + c.species, x: e.x / T, z: e.y / T, flip: a ? a.flip : false, t0: now, dur: 0.35, kind: 'recall', scale: CRIT_SCALE, team: c.team });
+          this.throwPose(s, e.owner, e.x, e.y, now);
           this.burst(e.x / T, 0.5, e.y / T, 14, TEAM_RGB[c.team] || [1, 1, 1], 0.07, 2.5);
           break;
         }
@@ -257,6 +262,10 @@ export class Scene {
           if (!a) { a = this.newAnim(); this.anim.set(e.id, a); }
           a.born = now;
           const c = s.byId.get(e.id);
+          this.throwPose(s, e.owner, e.x, e.y, now);
+          // A newly thrown critter faces away from its thrower.
+          const o = s.byId.get(e.owner);
+          if (o) { a.back = facesAway(o.x, o.y, e.x, e.y, a.back); a.flip = facesRight(o.x, o.y, e.x, e.y, a.flip); }
           this.burst(e.x / T, 0.4, e.y / T, 18, c ? TEAM_RGB[c.team] : [1, 1, 1], 0.08, 3);
           this.burst(e.x / T, 0.4, e.y / T, 10, [1, 1, 1], 0.05, 2);
           break;
@@ -286,6 +295,7 @@ export class Scene {
           }
           break;
         }
+        case 'throwOrb': { const t = s.byId.get(e.tgt); if (t) this.throwPose(s, e.owner, t.x, t.y, now); break; }
         case 'caught': this.burst(e.x / T, 0.5, e.y / T, 30, [1, 0.95, 0.5], 0.08, 2.5); break;
         case 'escape': { const t = s.byId.get(e.id); if (t) this.burst(t.x / T, 0.4, t.y / T, 16, [1, 1, 1], 0.06, 3); break; }
         case 'tower': { const t = s.byId.get(e.id); if (t) this.burst(t.x / T, 1.5, t.y / T, 50, [0.8, 0.75, 0.7], 0.2, 5); break; }
@@ -294,7 +304,15 @@ export class Scene {
       }
     }
   }
-  newAnim() { return { flip: false, walk: 0, moving: -1, born: -1, hitAt: -1, castAt: -1 }; }
+  newAnim() { return { flip: false, back: false, walk: 0, moving: -1, born: -1, hitAt: -1, castAt: -1, throwAt: -1 }; }
+  /** The one-frame throw: a person (tamer or lane trainer) raises an orb towards (x, y). */
+  throwPose(s, id, x, y, now) {
+    const o = s.byId.get(id);
+    if (!o) return;
+    let a = this.anim.get(id);
+    if (!a) { a = this.newAnim(); this.anim.set(id, a); }
+    a.throwAt = now; a.back = facesAway(o.x, o.y, x, y, a.back); a.flip = facesRight(o.x, o.y, x, y, a.flip);
+  }
   gy(x, z) { return this.H.stand(x, z); }
 
   burst(x, y, z, n, col, size, speed) {
@@ -413,7 +431,7 @@ export class Scene {
     const trample = new Set();
     const seen = new Set();
     for (const e of s.ents) {
-      if (!e.alive || !e.on || (e.kind !== K_TAMER && e.kind !== K_CRIT)) continue;
+      if (!e.alive || !e.on || e.kind > K_TRAINER) continue;
       seen.add(e.id);
       if (e.team !== fog.team && fog.team >= 0 && !fog.sees(e.x, e.y)) continue;
       const x = (e.px + (e.x - e.px) * alpha) / T, z = (e.py + (e.y - e.py) * alpha) / T;
@@ -425,22 +443,25 @@ export class Scene {
       if (moving) a.moving = now;
       const walking = now - a.moving < 0.12;
       if (walking) a.walk += o.dt;
-      // Facing: by screen-horizontal movement, or towards the target while fighting.
-      let side = 0;
+      // Facing: by movement on screen, or towards the target while fighting. Left/right mirrors the
+      // art (which faces left); up the screen shows the back.
+      const [fx, fz] = view.fwd;
+      let side = 0, away = 0;
       const tg = e.tgt && s.byId.get(e.tgt);
-      if (tg && e.kind === K_CRIT && s.tick - e.atkAt < 20) side = (tg.x - e.x) * rx + (tg.y - e.y) * rz;
-      else if (moving) side = dx * rx + dy * rz;
-      // Critter art faces left: flip to face right. Tamers are drawn facing right... same rule.
+      if (tg && e.kind === K_CRIT && s.tick - e.atkAt < 20) { side = (tg.x - e.x) * rx + (tg.y - e.y) * rz; away = (tg.x - e.x) * fx + (tg.y - e.y) * fz; }
+      else if (moving) { side = dx * rx + dy * rz; away = dx * fx + dy * fz; }
       if (Math.abs(side) > 1) a.flip = side > 0;
+      if (Math.abs(away) > Math.abs(side) * 0.35 && Math.abs(away) > 1) a.back = away > 0;
       const cell = Math.floor(z) * N + Math.floor(x);
       if (this.map.kind[cell] === C_TALL) trample.add(cell);
       const lit = fog.team < 0 || fog.sees(e.x, e.y) || e.team === fog.team ? 1 : 0.7;
       const flash = now - a.hitAt < 0.12 ? 0.5 : 0;
       const gy = this.gy(x, z);
-      if (e.kind === K_TAMER) {
-        const f = walking ? 1 + (Math.floor(a.walk * 7) % 2) : 0;
-        const bob = walking ? Math.abs(Math.sin(a.walk * 14)) * 0.05 : 0;
-        this.sprites.add(this.frames[`t${e.look}_${f}`], x, gy + bob, z, TAMER_SCALE, { flip: a.flip, color: [lit, lit, lit, 1], emissive: flash });
+      if (e.kind === K_TAMER || e.kind === K_TRAINER) {
+        const throwing = now - a.throwAt < 0.28;
+        const f = (throwing ? 3 : walking ? 1 + (Math.floor(a.walk * 7) % 2) : 0) + (a.back ? 4 : 0);
+        const bob = walking && !throwing ? Math.abs(Math.sin(a.walk * 14)) * 0.05 : 0;
+        this.sprites.add(this.frames[`t${e.look}_${f}`], x, gy + bob, z, personScale(e.look), { flip: a.flip, color: [lit, lit, lit, 1], emissive: flash });
         continue;
       }
       if (e.capture) {
@@ -470,7 +491,7 @@ export class Scene {
       let col = [lit, lit, lit, 1];
       if (e.burn) col = [lit, lit * 0.8, lit * 0.7, 1];
       else if (s.tick < e.slowUntil) col = [lit * 0.8, lit * 0.9, lit, 1];
-      this.sprites.add(this.frames['c' + e.species], px, gy + hop, pz, CRIT_SCALE * big, { flip: a.flip, sx, sy, color: col, emissive: flash + (born >= 0 && born < 1 ? 1 - born : 0) });
+      this.sprites.add(this.frames[(a.back ? 'cb' : 'c') + e.species], px, gy + hop, pz, CRIT_SCALE * big, { flip: a.flip, sx, sy, color: col, emissive: flash + (born >= 0 && born < 1 ? 1 - born : 0) });
       // Status effects.
       const fr = this.frames['c' + e.species], hgt = fr.h * CRIT_SCALE * big;
       if (stunned) for (let i = 0; i < 3; i++) { const an = now * 5 + i * 2.1; this.glow.push('ball', x + Math.cos(an) * 0.3, gy + hgt + 0.1, z + Math.sin(an) * 0.3, 0.08, 0.08, 0.08, 1, 0.9, 0.3, 1, 0, 0, 0, 1); }
@@ -485,7 +506,7 @@ export class Scene {
       if (!s.gyms[g.id].open) continue;
       const x = g.hallX / T - 1.9, z = g.hallY / T + 1.9;
       if (fog.team >= 0 && !fog.vis[Math.floor(z) * N + Math.floor(x)]) continue;
-      this.sprites.add(this.frames[`t${8 + g.gym}_0`], x, this.gy(x, z), z, TAMER_SCALE, { flip: true });
+      this.sprites.add(this.frames[`t${LOOKS.gym + g.gym}_0`], x, this.gy(x, z), z, TAMER_SCALE, { flip: true });
     }
     return trample;
   }
@@ -519,20 +540,42 @@ export class Scene {
     const yaw = Math.PI * 0.75; // local -z faces the camera
     const stone = [0.72, 0.7, 0.66], dark = [0.45, 0.43, 0.4], wood = [0.55, 0.38, 0.22], cream = [0.92, 0.86, 0.72];
     for (const e of s.ents) {
-      if (e.kind < K_TOWER) continue;
+      if (e.kind < K_ACADEMY) continue;
       const x = e.x / T, z = e.y / T;
       if (!near(x, z)) continue;
       const tc = e.team >= 0 ? TEAM_RGB[e.team] : [0.6, 0.75, 0.9];
-      if (e.kind === K_TOWER) {
-        if (!e.alive) { for (let i = 0; i < 5; i++) P('box', x, z, i * 1.3, Math.cos(i * 2) * 0.5, 0.15, Math.sin(i * 2) * 0.5, 0.45, 0.3, 0.4, dark); continue; }
-        P('cyl', x, z, 0, 0, 0.25, 0, 1.6, 0.5, 1.6, dark);
-        P('frust', x, z, 0, 0, 1.3, 0, 1.15, 1.7, 1.15, stone);
-        P('cyl', x, z, 0, 0, 2.25, 0, 1.3, 0.25, 1.3, dark);
-        for (let i = 0; i < 4; i++) P('box', x, z, yaw, Math.cos(i * Math.PI / 2) * 0.5, 2.5, Math.sin(i * Math.PI / 2) * 0.5, 0.26, 0.3, 0.26, stone);
-        const bob = Math.sin(now * 2 + e.id) * 0.08;
-        P('pyr', x, z, now * 0.8, 0, 3.0 + bob, 0, 0.5, 0.55, 0.5, tc, 0.7);
-        P('pyr', x, z, now * 0.8, 0, 2.55 + bob, 0, 0.5, -0.4, 0.5, tc, 0.7);
-        P('ball', x, z, 0, 0, 2.85 + bob, 0, 0.9, 0.9, 0.9, tc.map((v) => v * 0.25), 0, this.glow);
+      if (e.kind === K_ACADEMY) {
+        // An academy: a schoolhouse with a team-coloured roof and a belfry whose orb fires at intruders.
+        if (!e.alive) {
+          for (let i = 0; i < 6; i++) P('box', x, z, i * 1.3, Math.cos(i * 2) * 0.8, 0.15, Math.sin(i * 2) * 0.6, 0.5, 0.3, 0.4, i % 2 ? cream.map((v) => v * 0.6) : dark);
+          P('pyr', x, z, 0.6, 0.3, 0.2, 0.2, 1.2, 0.3, 1.0, tc.map((v) => v * 0.4));
+          continue;
+        }
+        const k = e.tier === 2 ? 1.05 : 0.92, roof = tc.map((v) => v * 0.7), front = 0.25 - 0.9 * k;
+        P('box', x, z, yaw, 0, 0.06, 0.25, 3.0 * k, 0.12, 2.1 * k, dark);
+        P('box', x, z, yaw, 0, 0.72 * k, 0.25, 2.7 * k, 1.44 * k, 1.8 * k, cream);
+        // Door and windows on the side facing the camera.
+        P('box', x, z, yaw, 0, 0.42, front - 0.02, 0.5, 0.84, 0.06, wood);
+        for (const wx of [-0.85, 0.85]) {
+          P('box', x, z, yaw, wx * k, 0.85 * k, front - 0.02, 0.42, 0.36, 0.06, [0.95, 0.85, 0.55], 0.5);
+          P('box', x, z, yaw, wx * k, 0.85 * k, front - 0.04, 0.46, 0.05, 0.04, wood);
+        }
+        // Gable roof, ridge running away from the camera so the gable end (with the belfry) faces us.
+        // Slabs use a frame turned 90° so their tilt (rx, applied first) is about the ridge.
+        const ang = 0.5, D = 1.35 * k + 0.15, wallTop = 1.44 * k, rise = D * Math.tan(ang);
+        for (const sgn of [-1, 1]) P('box', x, z, yaw + Math.PI / 2, -0.25, wallTop + rise / 2 + 0.04, sgn * D / 2, 2.1 * k, 0.1, D / Math.cos(ang) + 0.06, roof, 0, this.solid, sgn * ang, 0);
+        for (const gz of [front + 0.02, 0.25 + 0.9 * k - 0.02]) P('pyr', x, z, yaw, 0, wallTop + rise / 2, gz, 2.7 * k, rise, 0.04, cream);
+        P('ball', x, z, yaw, 0, wallTop + rise * 0.4, front - 0.01, 0.34, 0.34, 0.06, tc, 0.5);
+        // Belfry over the front gable.
+        P('box', x, z, yaw, 0, wallTop + rise + 0.25, front + 0.45, 0.6, 0.5, 0.6, cream);
+        for (const [bx, bz] of [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]]) P('box', x, z, yaw, bx, wallTop + rise + 0.68, front + 0.45 + bz, 0.08, 0.36, 0.08, wood);
+        P('pyr', x, z, yaw + Math.PI / 4, 0, wallTop + rise + 0.86 + 0.28, front + 0.45, 1.0, 0.56, 1.0, roof);
+        const bob = Math.sin(now * 2 + e.id) * 0.04, oy = wallTop + rise + 0.68 + bob;
+        P('ball', x, z, now, 0, oy, front + 0.45, 0.3, 0.3, 0.3, tc, 0.9);
+        P('ball', x, z, 0, 0, oy, front + 0.45, 0.85, 0.85, 0.85, tc.map((v) => v * 0.22), 0, this.glow);
+        // Flagpole with the team pennant.
+        P('box', x, z, yaw, 1.5 * k, 1.2, front + 0.1, 0.06, 2.4, 0.06, wood);
+        P('box', x, z, yaw, 1.5 * k - 0.28, 2.2 + Math.sin(now * 3 + e.id) * 0.03, front + 0.1, 0.5, 0.32, 0.03, tc, 0.2);
       } else if (e.kind === K_BEACON) {
         if (!e.alive) { for (let i = 0; i < 8; i++) P('pyr', x, z, i, Math.cos(i * 2.4) * 1.1, 0.2, Math.sin(i * 2.4) * 1.1, 0.35, 0.4, 0.35, tc.map((v) => v * 0.5)); continue; }
         P('cyl', x, z, 0.4, 0, 0.2, 0, 3.4, 0.4, 3.4, dark);
@@ -606,7 +649,7 @@ export class Scene {
         for (let i = 1; i <= 4; i++) { const r = w * 0.8 * (1 - i / 5); this.glow.push('ball', x - dx * i * 0.3, g + 0.5, z - dz * i * 0.3, r, r, r, col[0] * 0.7, col[1] * 0.7, col[2] * 0.7, 1, 0, 0, 0, 1); }
         continue;
       }
-      const size = p.k === 'tshot' ? 0.32 : p.k === 'bolt' ? 0.28 : 0.15, y = g + (p.k === 'tshot' ? 1.6 : 0.55);
+      const size = p.k === 'tshot' ? 0.32 : p.k === 'bolt' ? 0.28 : 0.15, y = g + (p.k === 'tshot' ? 2.4 : 0.55);
       this.glow.push('ball', x, y, z, size, size, size, col[0], col[1], col[2], 1, now * 3, now * 2, 0, 1);
       this.glow.push('ball', x, y, z, size * 2, size * 2, size * 2, col[0] * 0.35, col[1] * 0.35, col[2] * 0.35, 1, 0, 0, 0, 1);
     }
@@ -663,9 +706,9 @@ export class Scene {
     }
     // Enemy tower range when our tamer is close.
     if (me && me.on) for (const e of s.ents) {
-      if (!e.alive || (e.kind !== K_TOWER && e.kind !== K_BEACON) || e.team === me.team) continue;
-      if (Math.hypot(e.x - me.x, e.y - me.y) > TOWER.range * T + 3 * T) continue;
-      const r = TOWER.range * 2 + 0.6, hot = e.tgt === me.id;
+      if (!e.alive || (e.kind !== K_ACADEMY && e.kind !== K_BEACON) || e.team === me.team) continue;
+      if (Math.hypot(e.x - me.x, e.y - me.y) > ACADEMY.range * T + 3 * T) continue;
+      const r = ACADEMY.range * 2 + 0.6, hot = e.tgt === me.id;
       this.glow.push('ring', e.x / T, this.H.at(e.x / T, e.y / T) + 0.05, e.y / T, r, 1, r, hot ? 0.6 : 0.3, 0.1, 0.1, 1, 0, 0, 0, 1);
     }
   }
@@ -693,10 +736,14 @@ export class Scene {
 }
 
 /** Sprite height in world units for HUD placement. */
+/** Facing from a towards b: away from the camera (up the screen), and to the screen right. */
+function facesAway(ax, ay, bx, by, was) { const f = (bx - ax) * FWD[0] + (by - ay) * FWD[1]; return Math.abs(f) > 2 ? f > 0 : was; }
+function facesRight(ax, ay, bx, by, was) { const r = (bx - ax) * RIGHT[0] + (by - ay) * RIGHT[1]; return Math.abs(r) > 2 ? r > 0 : was; }
+
 export function spriteHeight(scene, e) {
-  if (e.kind === K_TAMER) return 24 * TAMER_SCALE;
+  if (e.kind === K_TAMER || e.kind === K_TRAINER) return 24 * personScale(e.look);
   if (e.kind === K_CRIT) { const f = scene.frames['c' + e.species]; return f.h * CRIT_SCALE * (e.rarity >= 3 ? 1.1 : 1) * 0.85; }
-  if (e.kind === K_TOWER) return 3.4;
+  if (e.kind === K_ACADEMY) return 3.4;
   if (e.kind === K_BEACON) return 3.6;
   return 2.4;
 }

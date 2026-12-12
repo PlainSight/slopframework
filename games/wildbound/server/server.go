@@ -28,6 +28,8 @@ const (
 	MaxPlayers = 4
 	// Starters is the number of starter choices (0..Starters-1, -1 = random).
 	Starters = 3
+	// Looks is the number of tamer outfits a player may wear (4 templates × 4 palettes; -1 = default).
+	Looks = 16
 	// Difficulties is the number of Rival difficulty levels (0 relaxed, 1 normal, 2 hard).
 	Difficulties = 3
 )
@@ -54,6 +56,7 @@ type Result struct {
 type meta struct {
 	game.LobbyMeta
 	Picks      map[string]int `json:"picks"` // player id -> starter (missing = random)
+	Looks      map[string]int `json:"looks"` // player id -> outfit (missing = default)
 	Difficulty int            `json:"difficulty"`
 	Result     *Result        `json:"result,omitempty"`
 	Desyncs    int            `json:"desyncs,omitempty"`
@@ -77,6 +80,7 @@ type match struct {
 func (m *match) Init(r *game.Room) {
 	r.SetTickRate(TickRate)
 	m.meta.Picks = map[string]int{}
+	m.meta.Looks = map[string]int{}
 	m.meta.Difficulty = 1
 	m.Lobby = game.NewLobby(game.LobbyConfig{
 		MinPlayers:      1,
@@ -103,6 +107,16 @@ func (m *match) OnMessage(r *game.Room, p *game.Player, event string, data json.
 		json.Unmarshal(data, &a)
 		if a.Starter >= -1 && a.Starter < Starters {
 			m.meta.Picks[p.ID] = a.Starter
+			r.Publish()
+		}
+	case "look":
+		if r.Phase != game.PhaseLobby || p.Spectator {
+			return
+		}
+		var a struct{ Look int }
+		json.Unmarshal(data, &a)
+		if a.Look >= -1 && a.Look < Looks {
+			m.meta.Looks[p.ID] = a.Look
 			r.Publish()
 		}
 	case "difficulty":
@@ -145,6 +159,7 @@ func (m *match) OnJoined(r *game.Room, p *game.Player) {
 func (m *match) OnLeave(r *game.Room, p *game.Player) {
 	if r.Phase == game.PhaseLobby {
 		delete(m.meta.Picks, p.ID)
+		delete(m.meta.Looks, p.ID)
 	}
 	m.Lobby.OnLeave(r, p)
 }
@@ -199,7 +214,7 @@ func (m *match) start(r *game.Room) {
 		r.Phase, r.Open = game.PhaseLobby, true
 		return
 	}
-	starters := make([]int, len(ps))
+	starters, looks := make([]int, len(ps)), make([]int, len(ps))
 	m.names, m.ids = nil, nil
 	for i, p := range ps {
 		pk, ok := m.meta.Picks[p.ID]
@@ -207,6 +222,11 @@ func (m *match) start(r *game.Room) {
 			pk = -1
 		}
 		starters[i] = pk
+		lk, ok := m.meta.Looks[p.ID]
+		if !ok {
+			lk = -1
+		}
+		looks[i] = lk
 		m.names = append(m.names, p.Name)
 		m.ids = append(m.ids, p.ID)
 	}
@@ -220,7 +240,7 @@ func (m *match) start(r *game.Room) {
 		HashEvery:    HashEvery,
 		RejoinWindow: RejoinWindow,
 		// The client maps starter choices (0..2) to species itself.
-		Params: map[string]any{"seed": rand.Uint32(), "starterPicks": starters, "difficulty": m.meta.Difficulty},
+		Params: map[string]any{"seed": rand.Uint32(), "starterPicks": starters, "looks": looks, "difficulty": m.meta.Difficulty},
 	})
 }
 

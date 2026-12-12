@@ -22,13 +22,22 @@ const L = (c) => tone(c, 0.38), D = (c) => tone(c, -0.32);
 
 /** A sprite under construction. */
 class Sprite {
-  constructor(PI, w, h = w) { this.PI = PI; this.w = w; this.h = h; this.img = new PI(w, h); }
+  /** back: paint the view from behind (no face, belly or muzzle; parts marked `face` are skipped). */
+  constructor(PI, w, h = w, back = false) {
+    this.PI = PI; this.w = w; this.h = h; this.img = new PI(w, h); this.back = back;
+    /** @type {Map<string, string>} colours repainted in the back view (a pale belly becomes the body colour) */
+    this.swaps = new Map();
+  }
+  /** In the back view, paint `from` as `to`. */
+  swap(from, to) { if (this.back && from && to) this.swaps.set(from, to); return this; }
   /**
    * Paint one part on its own layer, shade its colours and outline it, then put it in front of what is there.
    * @param {(l: Img) => void} draw @param {string[]} colors colours to shade @param {{outline?: string|null, depth?: number}} [o]
    */
   part(draw, colors, o = {}) {
+    if (this.back && o.face) return this;
     const l = new this.PI(this.w, this.h);
+    if (this.swaps.size) { const set = l.set.bind(l), sw = this.swaps; l.set = (x, y, c) => set(x, y, typeof c === 'string' && sw.has(c) ? sw.get(c) : c); }
     draw(l);
     for (const c of colors) l.shade(c, L(c), D(c), o.depth || 1);
     if (o.outline !== null) l.outline(o.outline || OUT);
@@ -36,10 +45,11 @@ class Sprite {
     return this;
   }
   /** Detail pixels on top (no shading). */
-  px(pts, c) { for (const [x, y] of pts) this.img.set(x, y, c); return this; }
+  px(pts, c) { if (!this.back) for (const [x, y] of pts) this.img.set(x, y, c); return this; }
   /** An eye: 'dot' (2 tall), 'big' (3×3 with a shine), 'slit', 'happy' (closed arc), 'glow'. */
   eye(x, y, style = 'dot', c = OUT) {
     const I = this.img;
+    if (this.back) return this;
     if (style === 'dot') { I.set(x, y, c); I.set(x, y + 1, c); I.set(x, y, '#ffffff'); I.set(x, y + 1, c); }
     else if (style === 'big') { I.rect(x, y, 2, 3, c); I.set(x, y, '#ffffff'); I.set(x - 1, y + 1, c); I.set(x + 2, y + 1, c); }
     else if (style === 'slit') { I.set(x, y, c); I.set(x + 1, y, c); I.set(x, y + 1, c); }
@@ -59,6 +69,7 @@ const blob = (l, cx, cy, rx, ry, c) => l.ellipse(cx, cy, rx, ry, c);
 function quad(sp, o) {
   const { cx = 16, by = 29, body = [7, 5], head = 6, c, belly, legLen = 4, ears, tail } = o;
   const bx = cx + 2, byc = by - legLen - body[1] + 1, hx = cx - body[0] + 1, hy = byc - 3;
+  sp.swap(belly, c).swap(o.muzzle, c);
   if (tail) sp.part(tail, [c, o.tailColor || c]);
   // Far legs (darker).
   sp.part((l) => { l.rect(bx + body[0] - 4, by - legLen - 1, 2, legLen + 1, D(c)); l.rect(bx - body[0] + 3, by - legLen - 1, 2, legLen + 1, D(c)); }, [D(c)]);
@@ -73,6 +84,7 @@ function quad(sp, o) {
 function biped(sp, o) {
   const { cx = 16, by = 29, body = [7, 7], c, belly, head = 0, feet = c } = o;
   const byc = by - body[1] - 1;
+  sp.swap(belly, c);
   sp.part((l) => { blob(l, cx - 4, by - 1, 3, 2, feet); blob(l, cx + 4, by - 1, 3, 2, feet); }, [feet]);
   sp.part((l) => { blob(l, cx, byc, body[0], body[1], c); if (belly) blob(l, cx - 1, byc + 2, body[0] - 3, body[1] - 3, belly); }, belly ? [c, belly] : [c]);
   let hy = byc;
@@ -84,11 +96,12 @@ function biped(sp, o) {
 function bird(sp, o) {
   const { cx = 16, by = 29, body = [8, 7], c, belly, wing = D(o.c), beak = '#f2b33d' } = o;
   const byc = by - body[1] - 2;
+  sp.swap(belly, c);
   sp.part((l) => { l.rect(cx - 3, by - 3, 1, 3, beak); l.rect(cx + 2, by - 3, 1, 3, beak); l.rect(cx - 4, by - 1, 3, 1, beak); l.rect(cx + 1, by - 1, 3, 1, beak); }, [], { outline: null });
   if (o.tail) sp.part(o.tail, [c]);
   sp.part((l) => { blob(l, cx, byc, body[0], body[1], c); if (belly) blob(l, cx - 2, byc + 2, body[0] - 3, body[1] - 3, belly); }, belly ? [c, belly] : [c]);
   sp.part((l) => l.poly([[cx + 1, byc - 1], [cx + body[0] + 2, byc + 1], [cx + body[0] - 1, byc + 5], [cx + 1, byc + 4]], wing), [wing]);
-  sp.part((l) => tri(l, [cx - body[0] - 3, byc - 1], [cx - body[0] + 2, byc - 3], [cx - body[0] + 2, byc + 1], beak), [beak]);
+  sp.part((l) => tri(l, [cx - body[0] - 3, byc - 1], [cx - body[0] + 2, byc - 3], [cx - body[0] + 2, byc + 1], beak), [beak], { face: true });
   return { cx, by: byc };
 }
 
@@ -108,7 +121,7 @@ const SPECIES_ART = [
     const c = '#9a7350';
     const p = bird(sp, { c, belly: '#e9d3a8', body: [9, 8], beak: '#f2c14e' });
     sp.part((l) => { tri(l, [p.cx - 7, p.by - 6], [p.cx - 5, p.by - 11], [p.cx - 2, p.by - 7], c); tri(l, [p.cx + 2, p.by - 7], [p.cx + 5, p.by - 11], [p.cx + 7, p.by - 6], c); }, [c]);
-    sp.part((l) => { blob(l, p.cx - 4, p.by - 2, 3, 3, '#f7ecd0'); blob(l, p.cx + 3, p.by - 2, 3, 3, '#f7ecd0'); }, ['#f7ecd0']);
+    sp.part((l) => { blob(l, p.cx - 4, p.by - 2, 3, 3, '#f7ecd0'); blob(l, p.cx + 3, p.by - 2, 3, 3, '#f7ecd0'); }, ['#f7ecd0'], { face: true });
     sp.eye(p.cx - 5, p.by - 3, 'big').eye(p.cx + 2, p.by - 3, 'big');
   },
   // 2 Mossmole — mole with a leaf tuft
@@ -203,7 +216,7 @@ const SPECIES_ART = [
     const c = '#f08a4a';
     sp.part((l) => { l.poly([[22, 16], [30, 9], [29, 17], [30, 25], [22, 19]], '#ffd0a0'); }, ['#ffd0a0']);
     sp.part((l) => blob(l, 14, 17, 10, 7, c), [c]);
-    sp.part((l) => { blob(l, 13, 20, 7, 3, '#fff0d8'); }, ['#fff0d8'], { outline: null });
+    sp.part((l) => { blob(l, 13, 20, 7, 3, '#fff0d8'); }, ['#fff0d8'], { outline: null, face: true });
     sp.part((l) => { l.poly([[12, 10], [16, 4], [19, 11]], '#ffd0a0'); l.poly([[13, 24], [12, 29], [17, 25]], '#ffd0a0'); }, ['#ffd0a0']);
     sp.eye(7, 13, 'big').px([[4, 19], [5, 20]], OUT);
   },
@@ -276,6 +289,7 @@ const SPECIES_ART = [
   (sp) => {
     sp.part((l) => { blob(l, 16, 27, 13, 3, '#3f9a4a'); l.poly([[16, 27], [22, 24], [24, 26]], '#2a2030'); }, ['#3f9a4a'], { outline: '#1f5a2a' });
     const c = '#5ac8b8';
+    sp.swap('#e8fff0', c);
     sp.part((l) => { blob(l, 16, 19, 9, 7, c); blob(l, 15, 22, 6, 3, '#e8fff0'); }, [c, '#e8fff0']);
     sp.part((l) => { blob(l, 10, 12, 3, 3, c); blob(l, 21, 12, 3, 3, c); }, [c]);
     sp.part((l) => { blob(l, 23, 4, 3, 3, '#ff9ad0'); blob(l, 23, 4, 1, 1, '#ffe07a'); }, ['#ff9ad0']);
@@ -310,6 +324,7 @@ const SPECIES_ART = [
   // 22 Tidalisk — river serpent (40 px)
   (sp) => {
     const c = '#2f7fc8';
+    sp.swap('#bfe8ff', c);
     sp.part((l) => { blob(l, 25, 34, 12, 4, c); blob(l, 30, 28, 6, 5, c); }, [c]);
     sp.part((l) => { l.poly([[10, 34], [12, 18], [18, 18], [20, 34]], c); blob(l, 14, 33, 5, 2, '#bfe8ff'); l.rect(13, 20, 4, 13, '#bfe8ff'); }, [c, '#bfe8ff']);
     sp.part((l) => { l.poly([[18, 8], [24, 4], [22, 12], [27, 11], [20, 16]], '#8ad8ff'); }, ['#8ad8ff']);
@@ -350,7 +365,7 @@ const SPECIES_ART = [
   (sp) => {
     const c = '#4a3a78';
     sp.part((l) => { l.poly([[20, 3], [32, 10], [34, 24], [37, 36], [31, 32], [27, 37], [22, 31], [17, 37], [12, 31], [6, 36], [7, 24], [9, 10]], c); }, [c], { depth: 2 });
-    sp.part((l) => { blob(l, 20, 15, 7, 5, '#1a1028'); }, [], { outline: null });
+    sp.part((l) => { blob(l, 20, 15, 7, 5, '#1a1028'); }, [], { outline: null, face: true });
     sp.part((l) => { l.line(9, 20, 3, 25, c, 2); l.line(33, 20, 38, 16, c, 2); }, [c]);
     sp.eye(16, 14, 'glow', '#7af0ff').eye(22, 14, 'glow', '#7af0ff').px([[6, 30], [33, 8], [12, 6]], '#c8a8ff');
   },
@@ -391,35 +406,141 @@ const SPECIES_ART = [
 /** Canvas size by rarity. */
 const SIZE = [32, 32, 40, 48];
 
-// --- tamers --------------------------------------------------------------------------------------
+// --- people ----------------------------------------------------------------------------------------
 
-/** Tamer palettes: hat/jacket colour per tamer index (allies blue-ish, rivals red-ish). */
-export const TAMER_LOOKS = [
-  { hat: '#3a7ad8', coat: '#4a9aff', hair: '#5a3a2a', skin: '#f4c8a0' },
-  { hat: '#2aa87a', coat: '#3ac89a', hair: '#e8c060', skin: '#e8b890' },
-  { hat: '#7a5ad8', coat: '#9a7aff', hair: '#2a2a3a', skin: '#c89070' },
-  { hat: '#d8a83a', coat: '#4ab8d8', hair: '#c85a3a', skin: '#f4d0b0' },
-  { hat: '#c83a3a', coat: '#e85a4a', hair: '#2a2a3a', skin: '#f4c8a0' },
-  { hat: '#3a3a4a', coat: '#d84a7a', hair: '#e8e8f0', skin: '#e8b890' },
-  { hat: '#c87a2a', coat: '#e89a3a', hair: '#6a3a2a', skin: '#c89070' },
-  { hat: '#8a2a5a', coat: '#c84a6a', hair: '#f0d070', skin: '#f4d0b0' },
-  // Gym leaders.
-  { hat: '#ff7a3d', coat: '#a83a2a', hair: '#ffd06a', skin: '#f4c8a0' },
-  { hat: '#4aa8ff', coat: '#2a5aa8', hair: '#2a3a6a', skin: '#e8b890' },
-  { hat: '#6fd34f', coat: '#3a7a3a', hair: '#7a4a2a', skin: '#c89070' },
-  { hat: '#ffd93d', coat: '#5a5a7a', hair: '#ffe8a0', skin: '#f4d0b0' },
+/** Player palettes: primary, secondary, legs, hair, skin, shoes, accent. */
+const PALETTES = [
+  { a: '#3a86e0', b: '#f2f2f2', c: '#34385a', hair: '#5a3a2a', skin: '#f4c8a0', shoe: '#e04848', acc: '#ffd23f' },
+  { a: '#3aa86a', b: '#f4e8c0', c: '#5a4a3a', hair: '#e8c060', skin: '#e8b890', shoe: '#7a4a2a', acc: '#ff8a3a' },
+  { a: '#8a5ad8', b: '#2a2a3a', c: '#3a3a4a', hair: '#2a2a3a', skin: '#c89070', shoe: '#f2f2f2', acc: '#5ae0f0' },
+  { a: '#f2a83a', b: '#3a6ac8', c: '#6a4a8a', hair: '#c85a3a', skin: '#8a5a3a', shoe: '#2a2a3a', acc: '#e84a8a' },
 ];
+/** Player templates (outfits), each worn in any palette. */
+const TEMPLATES = [
+  { name: 'Trekker', make: (q) => ({ hat: 'cap', hatC: q.a, hatB: q.b, hair: 'short', top: 'jacket', topC: q.a, inner: q.b, legs: 'pants', legC: q.c }) },
+  { name: 'Scout', make: (q) => ({ hat: 'beanie', hatC: q.acc, hair: 'long', top: 'hoodie', topC: q.a, inner: q.b, legs: 'pants', legC: q.c, scarf: q.acc, pack: tone(q.c, 0.25) }) },
+  { name: 'Ranger', make: (q) => ({ hat: 'brim', hatC: '#c8a060', hatB: q.a, hair: 'ponytail', top: 'vest', topC: q.a, inner: q.b, legs: 'shorts', legC: q.c, sock: q.shoe }) },
+  { name: 'Ace', make: (q) => ({ hat: 'goggles', hatC: q.acc, hair: 'spiky', top: 'tank', topC: q.a, inner: q.b, legs: 'pants', legC: q.c, gloves: q.b }) },
+];
+export const TEMPLATE_NAMES = TEMPLATES.map((t) => t.name);
+export const PALETTE_COLORS = PALETTES.map((q) => q.a);
 
-/** A 16×24 tamer, frame 0 standing, 1 and 2 walking. */
-function tamer(PI, look, frame) {
+/** The Umbral Four: dark, tall and imposing. */
+const RIVAL_LOOKS = [
+  // Vesper: violet gown, towering collar, silver hair.
+  { hat: 'none', hair: 'long', hairC: '#d8d8f0', skin: '#e8d8e8', top: 'coat', topC: '#2a1838', inner: '#8a2a8a', legs: 'gown', legC: '#1e1028', shoe: '#120a18', cape: '#1a0e24', capeIn: '#a03ab0', collar: '#3a2050', face: 'glow', eye: '#ff6ad5', gem: '#ff6ad5' },
+  // Morwen: navy greatcoat with a white fur collar and an ice crown.
+  { hat: 'crown', hatC: '#a8e8ff', hair: 'long', hairC: '#9ad0f0', skin: '#dfe8f0', top: 'coat', topC: '#1a2440', inner: '#4a7ab8', legs: 'gown', legC: '#141a30', shoe: '#0e1220', fur: '#f0f6ff', cape: '#121a30', capeIn: '#5ab0e8', face: 'glow', eye: '#7af0ff' },
+  // Corvin: black feathered coat, gold epaulettes, slicked crest, visor.
+  { hat: 'visor', hatC: '#ffd23f', hair: 'crest', hairC: '#1a1a24', skin: '#c8a080', top: 'coat', topC: '#1a1a22', inner: '#ffd23f', legs: 'pants', legC: '#22222c', shoe: '#0c0c10', cape: '#14141c', capeIn: '#e8c02a', epaulettes: '#ffd23f', collar: '#24242e' },
+  // Ignatius: broad black longcoat lined red, a gold crown and chains, a flame of red hair.
+  { hat: 'crown', hatC: '#ffc83a', hair: 'spiky', hairC: '#e8452a', skin: '#b87a5a', top: 'coat', topC: '#1c1214', inner: '#c8302a', legs: 'pants', legC: '#2a1a1a', shoe: '#100808', cape: '#180e10', capeIn: '#e84a2a', chains: '#ffc83a', collar: '#2a1418', face: 'glow', eye: '#ffb030' },
+];
+/** Gym leaders, in their element's colours. */
+const GYM_LOOKS = [
+  { hat: 'goggles', hatC: '#ffd06a', hair: 'spiky', hairC: '#ff7a3d', skin: '#f4c8a0', top: 'tank', topC: '#a83a2a', inner: '#ffb030', legs: 'pants', legC: '#4a2a2a', shoe: '#2a1a1a', gloves: '#ffb030' },
+  { hat: 'none', hair: 'long', hairC: '#2a3a6a', skin: '#e8b890', top: 'jacket', topC: '#2a5aa8', inner: '#bfe8ff', legs: 'shorts', legC: '#1a3a6a', shoe: '#4aa8ff', sock: '#f2f2f2' },
+  { hat: 'brim', hatC: '#7a5a30', hatB: '#6fd34f', hair: 'ponytail', hairC: '#7a4a2a', skin: '#c89070', top: 'vest', topC: '#3a7a3a', inner: '#e8f0d0', legs: 'pants', legC: '#4a3a2a', shoe: '#3a2a1a' },
+  { hat: 'cap', hatC: '#ffd93d', hatB: '#2a2a3a', hair: 'short', hairC: '#ffe8a0', skin: '#f4d0b0', top: 'jacket', topC: '#5a5a7a', inner: '#ffd93d', legs: 'pants', legC: '#2a2a3a', shoe: '#ffd93d' },
+];
+/** Lane trainers: Tamer cadets (cap and shorts) and the Umbral heirs (blazer, bow tie, nose in the air). */
+const CADET = { hat: 'cap', hatC: '#3a86e0', hatB: '#f2f2f2', hair: 'short', hairC: '#6a4a2a', skin: '#f4c8a0', top: 'tee', topC: '#ffd23f', inner: '#e8a020', legs: 'shorts', legC: '#3a6ac8', sock: '#f8f8f8', shoe: '#e04848' };
+const HEIR = { hat: 'none', hair: 'slick', hairC: '#f0d070', skin: '#f4d8c0', top: 'blazer', topC: '#2a2450', inner: '#f8f8f8', bow: '#c83a4a', legs: 'shorts', legC: '#8a8a98', sock: '#2a2450', shoe: '#5a3a22', face: 'smug', crest: '#ffd23f' };
+
+/** Every look by index: 0-15 players (template × 4 + palette), 16-19 rivals, 20-23 gym leaders, 24 cadet, 25 heir. */
+export const PEOPLE = [];
+TEMPLATES.forEach((t) => PALETTES.forEach((q) => PEOPLE.push({ skin: q.skin, hairC: q.hair, shoe: q.shoe, ...t.make(q) })));
+PEOPLE.push(...RIVAL_LOOKS, ...GYM_LOOKS, CADET, HEIR);
+
+const ORB_IN_HAND = '#7ad86a';
+
+/**
+ * A 16×24 person. frame: 0 standing, 1 and 2 walking, 3 throwing (an orb raised overhead).
+ * back: seen from behind (hair, the back of the hat, cape and backpack over the body).
+ */
+function person(PI, P, frame, back) {
   const sp = new Sprite(PI, 16, 24);
-  const step = frame === 0 ? 0 : frame === 1 ? 1 : -1;
-  sp.part((l) => { l.rect(5, 18, 2, 4 + (step > 0 ? -1 : 0), '#3a3a5a'); l.rect(9, 18, 2, 4 + (step < 0 ? -1 : 0), '#3a3a5a'); l.rect(4 - (step > 0 ? 1 : 0), 21 + (step > 0 ? -1 : 0), 3, 2, '#2a2a3a'); l.rect(9 + (step < 0 ? 1 : 0), 21 + (step < 0 ? -1 : 0), 3, 2, '#2a2a3a'); }, ['#3a3a5a']);
-  sp.part((l) => { l.rect(4, 11, 8, 8, look.coat); l.rect(3, 12, 1, 5, look.coat); l.rect(12, 12, 1, 5, look.coat); }, [look.coat]);
-  sp.part((l) => { l.rect(7, 11, 2, 7, '#f0f0f0'); l.rect(2, 16 + step, 2, 2, look.skin); l.rect(12, 16 - step, 2, 2, look.skin); }, [], { outline: null });
-  sp.part((l) => { blob(l, 8, 7, 4.5, 4.5, look.skin); l.rect(4, 5, 8, 2, look.hair); l.rect(3, 6, 2, 4, look.hair); l.rect(11, 6, 2, 4, look.hair); }, [look.skin]);
-  sp.part((l) => { l.rect(0, 4, 16, 2, look.hat); l.rect(4, 1, 8, 4, look.hat); l.rect(4, 3, 8, 1, '#f4e8c8'); }, [look.hat]);
-  sp.px([[6, 7], [6, 8], [9, 7], [9, 8]], OUT).px([[7, 10], [8, 10]], '#c87060');
+  const step = frame === 1 ? 1 : frame === 2 ? -1 : 0, thr = frame === 3;
+  const skin = P.skin, hair = P.hairC || '#3a2a2a', topC = P.topC, legC = P.legC, shoe = P.shoe || '#2a2a3a';
+  const shortSleeve = P.top === 'tee' || P.top === 'tank';
+  const sleeve = P.top === 'vest' ? P.inner : topC;
+  // Behind the body (front view): cape and a high collar.
+  if (!back && P.cape) sp.part((l) => { l.poly([[3, 10], [13, 10], [15.6, 23.6], [0.4, 23.6]], P.cape); l.poly([[1.6, 20], [3, 12], [3.6, 23.6], [0.8, 23.6]], P.capeIn); l.poly([[14.4, 20], [13, 12], [12.4, 23.6], [15.2, 23.6]], P.capeIn); }, [P.cape, P.capeIn]);
+  if (!back && P.collar) sp.part((l) => { l.poly([[0.5, 2], [5, 9], [5, 12], [2, 11]], P.collar); l.poly([[15.5, 2], [11, 9], [11, 12], [14, 11]], P.collar); }, [P.collar]);
+  // Legs and shoes.
+  const L1 = 4 - (step > 0 ? 1 : 0), L2 = 4 - (step < 0 ? 1 : 0);
+  if (P.legs === 'gown') {
+    sp.part((l) => l.poly([[4, 16], [12, 16], [14 + step * 0.6, 23.6], [2 + step * 0.6, 23.6]], legC), [legC]);
+  } else {
+    sp.part((l) => {
+      l.rect(5, 18, 2, L1, legC); l.rect(9, 18, 2, L2, legC);
+      if (P.legs === 'shorts') { l.rect(5, 20, 2, L1 - 2, P.sock || skin); l.rect(9, 20, 2, L2 - 2, P.sock || skin); }
+    }, [legC]);
+    sp.part((l) => { l.rect(4 - (step > 0 ? 1 : 0), 21 + (step > 0 ? -1 : 0), 3, 2, shoe); l.rect(9 + (step < 0 ? 1 : 0), 21 + (step < 0 ? -1 : 0), 3, 2, shoe); }, [shoe]);
+  }
+  // Body and arms (a long coat flares to the knees).
+  sp.part((l) => {
+    if (P.top === 'coat') l.poly([[4, 11], [12, 11], [13.5, 21], [2.5, 21]], topC); else l.rect(4, 11, 8, 8, topC);
+    if (P.top === 'tank') { l.rect(4, 11, 1, 2, skin); l.rect(11, 11, 1, 2, skin); }
+    l.rect(3, 12, 1, 5, sleeve);
+    if (thr) l.rect(12, 5, 1, 7, sleeve); else l.rect(12, 12, 1, 5, sleeve);
+    if (P.top === 'hoodie' && back) l.ellipse(8, 11.5, 3.5, 2, topC);
+  }, [topC, sleeve]);
+  // Shirt fronts, hands, sleeves.
+  sp.part((l) => {
+    if (!back) {
+      if (P.top === 'jacket') l.rect(7, 11, 2, 7, P.inner);
+      else if (P.top === 'vest') l.rect(7, 11, 2, 7, P.inner);
+      else if (P.top === 'hoodie') { l.rect(5, 15, 6, 1, tone(topC, -0.25)); l.set(7, 12, P.inner); l.set(8, 12, P.inner); l.set(7, 13, P.inner); l.set(8, 13, P.inner); }
+      else if (P.top === 'tee' || P.top === 'tank') l.rect(4, 14, 8, 1, P.inner);
+      else if (P.top === 'blazer') { l.poly([[6, 11], [10, 11], [8, 15.5]], P.inner); if (P.crest) l.set(10, 13, P.crest); }
+      else if (P.top === 'coat') { l.rect(7, 11, 2, 10, P.inner); for (const y of [13, 15, 17]) l.set(8, y, P.chains || '#e8c870'); }
+    }
+    const hand = P.gloves || skin;
+    if (shortSleeve) { l.rect(3, 14, 1, 3, skin); if (!thr) l.rect(12, 14, 1, 3, skin); else l.rect(12, 5, 1, 3, skin); }
+    l.rect(2, 16 + step, 2, 2, hand);
+    if (thr) l.rect(12, 3, 2, 2, hand); else l.rect(12, 16 - step, 2, 2, hand);
+  }, [], { outline: null });
+  if (!back && P.bow) sp.part((l) => { l.rect(6, 11, 1, 2, P.bow); l.rect(9, 11, 1, 2, P.bow); l.rect(7, 11, 2, 1, P.bow); }, [], { outline: null });
+  if (!back && P.chains) sp.part((l) => { l.line(4, 12, 7, 16, P.chains); l.line(11, 12, 9, 15, P.chains); }, [], { outline: null });
+  if (P.pack && !back) sp.part((l) => { l.rect(5, 11, 1, 5, P.pack); l.rect(10, 11, 1, 5, P.pack); }, [], { outline: null });
+  if (P.fur) sp.part((l) => l.ellipse(8, 11, 5.5, 1.8, P.fur), [P.fur]);
+  if (P.epaulettes) sp.part((l) => { l.rect(2, 11, 3, 2, P.epaulettes); l.rect(11, 11, 3, 2, P.epaulettes); }, [P.epaulettes]);
+  // Head and hair.
+  sp.part((l) => {
+    l.ellipse(8, 7, 4.5, 4.5, skin);
+    if (back) l.ellipse(8, 7, 4.5, 4.5, hair);
+    const h = P.hair;
+    if (h !== 'slick' && h !== 'crest') { l.rect(4, 3, 8, 3, hair); l.rect(5, 2, 6, 1, hair); l.rect(3, 5, 2, 5, hair); l.rect(11, 5, 2, 5, hair); }
+    if (h === 'long') { l.rect(3, 9, 2, 4, hair); l.rect(11, 9, 2, 4, hair); if (back) l.rect(4, 10, 8, 3, hair); }
+    if (h === 'spiky') { tri(l, [3.5, 4], [4, 0], [7, 3], hair); tri(l, [6, 3], [8.5, -0.5], [10, 3], hair); tri(l, [9, 3], [12.5, 0.5], [12.5, 5], hair); }
+    if (h === 'ponytail') { l.ellipse(back ? 8 : 13, back ? 12 : 9, 1.5, 3, hair); }
+    if (h === 'slick') { l.ellipse(8, 4.5, 4.8, 2.6, hair); l.rect(3, 5, 2, 3, hair); l.rect(11, 5, 2, 3, hair); }
+    if (h === 'crest') { l.ellipse(8, 4.5, 4.6, 2.4, hair); l.poly([[6, 3], [9, -0.5], [13, 1], [10, 4]], hair); }
+  }, [skin, hair]);
+  // Hats.
+  const hc = P.hatC;
+  if (P.hat === 'cap') sp.part((l) => { l.rect(4, 1, 8, 4, hc); if (!back) { l.rect(2, 4, 12, 2, hc); l.rect(5, 2, 6, 2, P.hatB || hc); } else l.rect(7, 4, 2, 1, hair); }, [hc]);
+  else if (P.hat === 'beanie') sp.part((l) => { l.ellipse(8, 3, 5, 3, hc); l.rect(3, 4, 10, 2, tone(hc, 0.25)); l.ellipse(8, 0, 1.6, 1.4, '#f8f8f8'); }, [hc]);
+  else if (P.hat === 'brim') sp.part((l) => { l.rect(5, 0, 6, 4, hc); l.rect(0, 4, 16, 1, hc); l.rect(5, 3, 6, 1, P.hatB || hc); }, [hc]);
+  else if (P.hat === 'goggles') sp.part((l) => { l.rect(3, 4, 10, 1, '#3a3a4a'); if (!back) { l.rect(4, 3, 3, 2, hc); l.rect(9, 3, 3, 2, hc); } }, [hc]);
+  else if (P.hat === 'crown') sp.part((l) => { l.rect(4, 2, 8, 2, hc); for (const x of [4, 7, 8, 11]) l.rect(x, 0, 1, 2, hc); l.set(6, 1, hc); l.set(9, 1, hc); }, [hc]);
+  else if (P.hat === 'visor' && !back) sp.part((l) => { l.rect(3, 6, 10, 2, hc); }, [hc]);
+  // Face.
+  if (!back) {
+    const I = sp.img;
+    if (P.face === 'smug') { I.set(5, 8, OUT); I.set(6, 8, OUT); I.set(9, 8, OUT); I.set(10, 8, OUT); I.set(8, 10, '#c87060'); I.set(9, 10, '#c87060'); I.set(7, 9, tone(skin, -0.2)); }
+    else if (P.face === 'glow') { I.set(6, 7, P.eye); I.set(9, 7, P.eye); I.set(6, 8, OUT); I.set(9, 8, OUT); I.set(5, 6, OUT); I.set(10, 6, OUT); I.set(7, 10, '#6a3a4a'); I.set(8, 10, '#6a3a4a'); }
+    else if (P.hat !== 'visor') { I.set(6, 7, OUT); I.set(6, 8, OUT); I.set(9, 7, OUT); I.set(9, 8, OUT); I.set(7, 10, '#c87060'); I.set(8, 10, '#c87060'); }
+    if (P.gem) { I.set(7, 12, P.gem); I.set(8, 12, P.gem); }
+  }
+  if (back && P.collar) sp.part((l) => l.rect(3, 9, 10, 3, P.collar), [P.collar]);
+  if (P.scarf) sp.part((l) => { l.rect(4, 11, 8, 2, P.scarf); l.rect(back ? 5 : 9, 13, 2, 3, P.scarf); }, [P.scarf]);
+  if (back && P.pack) sp.part((l) => { l.rect(4, 11, 8, 6, P.pack); l.rect(4, 11, 8, 2, tone(P.pack, -0.2)); }, [P.pack]);
+  if (back && P.cape) sp.part((l) => { l.poly([[3, 10], [13, 10], [14.6, 23.4], [1.4, 23.4]], P.cape); l.poly([[8, 13], [10, 16], [8, 19], [6, 16]], P.capeIn); }, [P.cape]);
+  if (back && P.fur) sp.part((l) => l.ellipse(8, 10.5, 5.5, 1.8, P.fur), [P.fur]);
+  // The orb about to be thrown.
+  if (thr) sp.part((l) => l.ellipse(13, 1.8, 1.8, 1.8, ORB_IN_HAND), [ORB_IN_HAND]).px([[12, 1]], '#ffffff');
   return sp.img;
 }
 
@@ -458,7 +579,8 @@ function badge(PI, el, color) {
 }
 
 /**
- * Paint everything: species `c0`..`c29`, tamers `t{look}_{frame}`, orbs `orb0`..`orb3`,
+ * Paint everything: species `c0`..`c29` (front) and `cb0`..`cb29` (back), people `t{look}_{frame}` (frames 0-3
+ * front: stand, walk, walk, throw; 4-7 the same from behind; looks as in PEOPLE), orbs `orb0`..`orb3`,
  * items `i0`..`i13`, badges `b0`..`b3`.
  * @param {any} PI the PixelImage class
  * @returns {Record<string, any>}
@@ -468,11 +590,13 @@ export function paintAll(PI) {
   const out = {};
   SPECIES_ART.forEach((draw, i) => {
     const rar = i >= 27 ? 3 : i >= 21 ? 2 : i >= 12 ? 1 : 0;
-    const sp = new Sprite(PI, SIZE[rar]);
-    draw(sp);
-    out['c' + i] = sp.img;
+    for (const back of [false, true]) {
+      const sp = new Sprite(PI, SIZE[rar], SIZE[rar], back);
+      draw(sp);
+      out[(back ? 'cb' : 'c') + i] = sp.img;
+    }
   });
-  TAMER_LOOKS.forEach((look, i) => { for (let f = 0; f < 3; f++) out[`t${i}_${f}`] = tamer(PI, look, f); });
+  PEOPLE.forEach((P, i) => { for (let f = 0; f < 8; f++) out[`t${i}_${f}`] = person(PI, P, f & 3, f >= 4); });
   ORB_COLORS.forEach((c, i) => { out['orb' + i] = orb(PI, c, 10); });
   ITEM_ICONS.forEach((f, i) => { out['i' + i] = f(PI); });
   ['#ff7a3d', '#4aa8ff', '#6fd34f', '#ffd93d'].forEach((c, i) => { out['b' + i] = badge(PI, i, c); });

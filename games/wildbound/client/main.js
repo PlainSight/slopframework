@@ -1,21 +1,23 @@
-// Wildbound client: menus, starter pick, solo vs the Rivals (offline), online
+// Wildbound client: menus, starter and outfit pick, solo vs the Umbral Four (offline), online
 // co-op for up to four tamers over the lockstep relay (bots fill empty
 // places inside the sim), watching bots, the 3D view with pixel-art
 // billboards, and the interface: party cards, queued moves, bag, Lodge shop
 // and storage, captures, minimap and scoreboard.
 import {
-  createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture,
+  createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture, ChipMusic,
   createTheme, defaultTheme,
 } from '../lib/slop/index.js';
 import {
-  wildboundSim, K_TAMER, K_CRIT, K_TOWER, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL,
+  wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL,
   movesKnown, moveError, moveOf, hostile, isProtected, atLodge, buyError, catchError, catchChance, placings,
 } from './sim.js';
 import { encode, ORD } from './cmd.js';
 import {
   T, MAP, TICK_RATE, TICKS_PER_TURN, TEAM_COLORS, TEAM_NAMES, ELEMENTS, RARITY, SPECIES, ITEMS, GYMS, STARTERS,
-  DIFFICULTY, MOVE_LEVELS, MAX_LEVEL, MOVES, xpToNext, matchup, moveTarget, MV, PARTY, CATCH_HP,
+  DIFFICULTY, MOVE_LEVELS, MAX_LEVEL, MOVES, xpToNext, matchup, moveTarget, MV, PARTY, CATCH_HP, RIVALS, LOOKS,
 } from './defs.js';
+import { TEMPLATE_NAMES, PALETTE_COLORS } from './art.js';
+import { SONGS } from './music.js';
 import { buildMap, C_LANE, C_RIVER, C_BASE, C_TALL, C_CLEARING, B_TREE, B_BUILDING } from './map.js';
 import { View, Fog, Scene, EL_RGB, spriteHeight } from './render.js';
 
@@ -46,9 +48,13 @@ let connectError = '';
 let statusMsg = '';
 let busy = false;
 let joinCode = '';
-const solo = { starter: 0, difficulty: 1 };
+const solo = { starter: 0, difficulty: 1, look: 0 };
 let showDebug = false;
 let G = null;
+// Music: roaming, long grass or battle, by what our tamer is doing (M toggles it).
+const music = new ChipMusic(audio);
+for (const [k, v] of Object.entries(SONGS)) music.add(k, v);
+music.enabled = localStorage.getItem('wildbound.music') !== 'off';
 let attract = null;
 
 async function connect() {
@@ -131,10 +137,10 @@ const selMask = (g) => g.sel.reduce((m, i) => m | (1 << i), 0);
 
 function tamerName(g, tm) {
   if (tm.ctrl >= 0 && g.names[tm.ctrl]) return g.names[tm.ctrl];
-  if (tm.team === 1) return ['Rival Vex', 'Rival Juno', 'Rival Corin', 'Rival Mags'][tm.idx % 4];
+  if (tm.team === 1) return RIVALS[tm.k].name;
   const P = g.sess.state.players.find((p) => p && p.tamer === tm.id);
   if (P && g.names[P.slot]) return `${g.names[P.slot]} (bot)`;
-  return ['Ranger Ada', 'Ranger Bo', 'Ranger Cy', 'Ranger Di'][tm.idx % 4];
+  return ['Ranger Ada', 'Ranger Bo', 'Ranger Cy', 'Ranger Di'][tm.k];
 }
 function critName(e) { return SPECIES[e.species].name; }
 
@@ -142,18 +148,18 @@ function startSolo() {
   const seed = (Math.random() * 2 ** 32) >>> 0;
   const me = id.account ? id.account.name : 'You';
   const slots = [{ slot: 0, id: 'me', name: me }];
-  const params = { seed, starters: [STARTERS[solo.starter]], difficulty: solo.difficulty };
+  const params = { seed, starters: [STARTERS[solo.starter]], looks: [solo.look], difficulty: solo.difficulty };
   const sess = new LocalLockstep(wildboundSim, { params, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   endGame();
   G = newGame('solo', sess, 0, [me]);
-  pushMsg('Defend the Beacon and destroy the Rivals’ — catch critters in the long grass on the way!', '#ffe680');
+  pushMsg(`${RIVALS[0].name} of the Umbral Four challenges you! Catch critters in the long grass, then break their Beacon.`, '#ffe680');
   screen = 'game';
 }
 
 function startSpectate() {
   const seed = (Math.random() * 2 ** 32) >>> 0;
   const slots = [{ slot: 0, id: 'p0', name: 'Bot' }];
-  const sess = new LocalLockstep(wildboundSim, { params: { seed, starters: [-1], difficulty: 1 }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  const sess = new LocalLockstep(wildboundSim, { params: { seed, starters: [-1], difficulty: 1, size: 4 }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   for (const t of sess.state.tamers) t.ctrl = -1;
   endGame();
   G = newGame('spectate', sess, -1, []);
@@ -180,7 +186,7 @@ function endGame() {
 function startAttract() {
   const seed = (Math.random() * 2 ** 32) >>> 0;
   const slots = [{ slot: 0, id: 'p0', name: 'Bot' }];
-  const sess = new LocalLockstep(wildboundSim, { params: { seed, starters: [-1], difficulty: 1 }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
+  const sess = new LocalLockstep(wildboundSim, { params: { seed, starters: [-1], difficulty: 1, size: 4 }, slots, slot: -1, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   for (const t of sess.state.tamers) t.ctrl = -1;
   sess.speed = 2;
   attract = newGame('attract', sess, -1, []);
@@ -231,11 +237,12 @@ function onTick(g) {
         else pushMsg(`${tamerName(g, tm)} was knocked down`, ally(tm.team) ? '#ff9a9a' : '#9affb0');
         break;
       }
-      case 'tower': pushMsg(ev.team === 0 ? `Our ${['west', 'south'][ev.lane]} tower has fallen!` : `Rival ${['west', 'south'][ev.lane]} tower destroyed!`, ev.team === 0 ? '#ff8a8a' : '#8affb0'); sfx.tower(); break;
+      case 'overtime': pushMsg('Overtime! The base Lodges stop guarding, and the Beacons crack more easily.', '#ffd23f'); sfx.tower(); break;
+      case 'tower': pushMsg(ev.team === 0 ? `Our ${['west', 'south'][ev.lane]} academy has fallen! Its trainers move to the next one.` : `Umbral ${['west', 'south'][ev.lane]} academy destroyed!`, ev.team === 0 ? '#ff8a8a' : '#8affb0'); sfx.tower(); break;
       case 'badge': {
         const name = GYMS[ev.badge].badge;
         if (ev.team === 0) { pushMsg(`The ${name} is ours! ${GYMS[ev.badge].tip}`, '#ffd23f'); sfx.badge(); }
-        else pushMsg(`The Rivals won the ${name}.`, '#ffb0a0');
+        else pushMsg(`The Umbral Four won the ${name}.`, '#ffb0a0');
         break;
       }
       case 'gymOpen': if (s.tick > 20) pushMsg(`${GYMS[buildMap().gyms[ev.gym].gym].name} is taking challengers again.`, '#e0d0a0'); break;
@@ -260,7 +267,7 @@ function fail(msg) { pushMsg(msg, '#ff6b6b'); sfx.error(); }
 /** Is this entity drawn for the viewer? */
 function shown(g, e) {
   if (!e.alive || !e.on) return false;
-  if (e.kind >= K_TOWER) return true;
+  if (e.kind >= K_ACADEMY) return true;
   return g.fog.team < 0 || e.team === g.fog.team || g.fog.sees(e.x, e.y);
 }
 
@@ -281,7 +288,7 @@ function pick(g, px, py, filter) {
   }
   return best;
 }
-const attackable = (s, e) => (o) => hostile(e, o) && o.kind !== K_LODGE && !((o.kind === K_TOWER || o.kind === K_BEACON) && isProtected(s, o));
+const attackable = (s, e) => (o) => hostile(e, o) && o.kind !== K_LODGE && !((o.kind === K_ACADEMY || o.kind === K_BEACON) && isProtected(s, o));
 
 function centerOnMe(g) {
   const me = tamerOf(g);
@@ -467,7 +474,7 @@ function finishAim(g, me, px, py, wx, wy) {
 function spectatorInput(g, panned) {
   const s = g.sess.state;
   if (panned) { g.follow = 0; g.director = false; }
-  for (let i = 0; i < 8; i++) if (input.pressed(`Digit${i + 1}`)) { const t = s.tamers[i]; g.follow = g.follow === t.id ? 0 : t.id; g.director = false; }
+  for (let i = 0; i < 8; i++) if (input.pressed(`Digit${i + 1}`)) { const t = s.tamers[i]; if (!t) continue; g.follow = g.follow === t.id ? 0 : t.id; g.director = false; }
   if (input.pressed('KeyF')) { g.follow = 0; g.director = false; }
   if (input.pressed('KeyD')) { g.director = !g.director; if (g.director) g.follow = 0; }
   if (g.kind === 'spectate') {
@@ -555,9 +562,9 @@ function drawHUD(g, width, height) {
   b.text(`${DIFFICULTY[s.diff].name}`, width / 2, 28, { size: 11, align: 'center', color: '#8fa0c0' });
   for (const t of [0, 1]) {
     const T0 = s.teams[t], dir = t === 0 ? -1 : 1, cx = width / 2 + dir * 70;
-    const towers = s.ents.filter((e) => e.kind === K_TOWER && e.team === t && e.alive).length;
+    const towers = s.ents.filter((e) => e.kind === K_ACADEMY && e.team === t && e.alive).length;
     b.text(TEAM_NAMES[t], cx, 5, { size: 13, weight: 800, align: t === 0 ? 'right' : 'left', color: TEAM_COLORS[t] });
-    b.text(`${T0.kos} KO · ${towers}/4 towers · ${T0.catches} caught`, cx, 24, { size: 11, align: t === 0 ? 'right' : 'left', color: '#c8d4e8' });
+    b.text(`${T0.kos} KO · ${towers}/4 academies · ${T0.catches} caught`, cx, 24, { size: 11, align: t === 0 ? 'right' : 'left', color: '#c8d4e8' });
     for (let i = 0; i < 4; i++) {
       const bx = t === 0 ? tx + 8 + i * 22 : tx + tw - 26 - (3 - i) * 22;
       const got = T0.badges[i];
@@ -777,9 +784,17 @@ function drawInspect(g, b, width, height, x, hit) {
     sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, RARITY[e.rarity].name, `Lv ${e.level}`].join(' · ');
     b.rect(x + 6, y + 6, 50, 50, '#00000044', 6);
     sprite(b, 'c' + e.species, x + 6, y + 6, 50, 50, { flip: true });
-  } else if (e.kind === K_TAMER) { title = tamerName(g, e); sub = `${TEAM_NAMES[e.team]} tamer`; }
-  else if (e.kind === K_TOWER) { title = `${TEAM_NAMES[e.team]} tower`; sub = isProtected(s, e) ? 'protected by the tower in front' : 'can be attacked'; }
-  else if (e.kind === K_BEACON) { title = `${TEAM_NAMES[e.team]} Beacon`; sub = isProtected(s, e) ? 'protected until an inner tower falls' : 'destroy it to win!'; }
+  } else if (e.kind === K_TAMER) { title = tamerName(g, e); sub = e.team === 1 ? `${RIVALS[e.k].title} · Umbral Four` : 'Tamer'; }
+  else if (e.kind === K_TRAINER) {
+    const c = s.byId.get(e.crit);
+    title = e.team === 0 ? 'Academy cadet' : 'Umbral heir';
+    sub = e.state === TR_MARCH && c ? `with ${critName(c)} Lv ${c.level}` : e.state === TR_RETURN ? 'heading back to the academy' : 'resting';
+  }
+  else if (e.kind === K_ACADEMY) {
+    const home = s.ents.filter((o) => o.kind === K_TRAINER && o.home === e.id).length;
+    title = `${TEAM_NAMES[e.team]} academy`; sub = `${home} trainers · ${isProtected(s, e) ? 'protected by the academy in front' : 'can be attacked'}`;
+  }
+  else if (e.kind === K_BEACON) { title = `${TEAM_NAMES[e.team]} Beacon`; sub = isProtected(s, e) ? 'protected until an inner academy falls' : 'destroy it to win!'; }
   const tx = e.kind === K_CRIT ? x + 62 : x + 10;
   b.text(title, tx, y + 6, { size: 14, weight: 800, color: e.team === 0 ? '#9fd3ff' : e.team === 1 ? '#ff9a9a' : '#f2d08a', maxWidth: w - (tx - x) - 8 });
   b.text(sub, tx, y + 24, { size: 11, color: '#c8d4e8', maxWidth: w - (tx - x) - 8 });
@@ -830,7 +845,7 @@ function drawScoreboard(g, b, width, height) {
   b.rectOutline(x, y, w, h, '#7fc8ff55', 1, 10);
   for (let t = 0; t < 2; t++) {
     const ty = y + 12 + t * 204;
-    b.text(`${TEAM_NAMES[t]} · ${s.teams[t].kos} KOs · ${s.teams[t].towers} towers taken · ${s.teams[t].badges.reduce((a, v) => a + v, 0)} badges`, x + 16, ty, { size: 15, weight: 800, color: TEAM_COLORS[t] });
+    b.text(`${TEAM_NAMES[t]} · ${s.teams[t].kos} KOs · ${s.teams[t].towers} academies taken · ${s.teams[t].badges.reduce((a, v) => a + v, 0)} badges`, x + 16, ty, { size: 15, weight: 800, color: TEAM_COLORS[t] });
     s.tamers.filter((tm) => tm.team === t).forEach((tm, k) => {
       const ry = ty + 24 + k * 44;
       sprite(b, `t${tm.look}_0`, x + 14, ry, 24, 36);
@@ -862,8 +877,9 @@ function drawMinimap(g, b, x, y, sz) {
     if (!shown(g, e)) continue;
     const [px, py] = P(e.x, e.y);
     const col = e.team >= 0 ? TEAM_COLORS[e.team] : e.team === NEUTRAL ? '#e8e8e8' : e.role === R_GYM ? '#ff9a3a' : RARITY[e.rarity].color;
+    if (e.kind === K_TRAINER) continue;
     if (e.kind === K_TAMER) { b.circle(px, py, 5, '#000000'); b.circle(px, py, 4, e.id === g.tamer ? '#ffd23f' : col); }
-    else if (e.kind === K_TOWER || e.kind === K_BEACON) b.rect(px - 3.5, py - 3.5, 7, 7, col, e.kind === K_BEACON ? 1 : 2);
+    else if (e.kind === K_ACADEMY || e.kind === K_BEACON) b.rect(px - 3.5, py - 3.5, 7, 7, col, e.kind === K_BEACON ? 1 : 2);
     else if (e.kind === K_LODGE) b.rect(px - 3, py - 3, 6, 6, '#a8ffb8', 1);
     else b.circle(px, py, e.role === R_WILD && e.rarity >= 2 ? 3 : 1.7, col);
   }
@@ -893,7 +909,7 @@ function drawBars(g) {
   const ppt = v.h / (2 * v.zoom), me = tamerOf(g);
   const orb = me && me.bag.find((it) => it && ITEMS[it.it].kind === 'orb');
   for (const e of s.ents) {
-    if (!shown(g, e) || e.kind === K_LODGE) continue;
+    if (!shown(g, e) || e.kind === K_LODGE || e.kind === K_TRAINER) continue;
     const x = (e.px + (e.x - e.px) * a) / T, z = (e.py + (e.y - e.py) * a) / T;
     const [sx, sy] = v.screen(x, scene.gy(x, z) + spriteHeight(scene, e) + 0.2, z);
     if (sx < -60 || sy < -60 || sx > v.w + 60 || sy > v.h + 60) continue;
@@ -902,7 +918,7 @@ function drawBars(g) {
       b.text(k ? `${k.chance}%` : '…', sx, sy - 4, { size: 13, weight: 900, align: 'center', color: '#ffd23f' });
       continue;
     }
-    const big = e.kind >= K_TOWER, tamer = e.kind === K_TAMER;
+    const big = e.kind >= K_ACADEMY, tamer = e.kind === K_TAMER;
     const w = (big ? 2.2 : tamer ? 1.2 : e.role === R_LANE ? 0.7 : 1.0) * ppt * 0.9, h = big ? 7 : tamer ? 6 : 5;
     const col = e.id === g.tamer ? '#ffd23f' : e.team === 0 ? '#4fd35f' : e.team === 1 ? '#e84f4f' : e.role === R_GYM ? '#ff9a3a' : '#f2d04a';
     b.rect(sx - w / 2 - 1, sy - 1, w + 2, h + 2, '#000000bb', 2);
@@ -1021,7 +1037,7 @@ function gameOverlay(g) {
     const won = s.winner === 0;
     const title = s.over ? (s.winner < 0 ? 'Draw' : g.slot < 0 ? `${TEAM_NAMES[s.winner]} win` : won ? 'Victory!' : 'Defeat') : 'Match over';
     ui.panel('over', { w: 480, title, overlay: true }, () => {
-      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Rivals’ Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 14 });
+      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Umbral Four’s Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 14 });
       for (const tm of s.tamers.filter((t) => t.team === 0)) {
         ui.selectable(tamerName(g, tm), tm.id === g.tamer, { id: 't' + tm.id, right: `${tm.catches} caught · ${tm.kos} KO · ${party(s, tm).map((c) => `${critName(c)} ${c.level}`).join(', ')}` });
       }
@@ -1069,7 +1085,7 @@ function drawTitle(width, y) {
   const b = app.batch;
   b.text('WILDBOUND', width / 2 + 4, y + 5, { size: 68, weight: 900, align: 'center', color: '#00000088' });
   b.text('WILDBOUND', width / 2, y, { size: 68, weight: 900, align: 'center', color: '#ffd23f' });
-  b.text('Catch critters · win badges · break the Rivals’ Beacon', width / 2, y + 78, { size: 18, align: 'center', color: '#e8f0ff' });
+  b.text('Catch critters · win badges · break the Umbral Four’s Beacon', width / 2, y + 78, { size: 18, align: 'center', color: '#e8f0ff' });
 }
 
 function menuScreen(width, height) {
@@ -1078,7 +1094,7 @@ function menuScreen(width, height) {
     const acc = id.account;
     ui.label(acc ? `Tamer ${acc.name}` : '', { dim: true, align: 'center' });
     if (ui.button('Play Solo (with bot allies)', { primary: true })) screen = 'solo';
-    ui.label('Co-op online · up to 4 tamers vs the Rivals', { dim: true, size: 13 });
+    ui.label('Co-op online · up to 4 tamers vs the Umbral Four', { dim: true, size: 13 });
     ui.row(2, () => {
       if (ui.button('Quick Co-op')) act(async () => { await client.quickMatch('coop'); screen = 'lobby'; });
       if (ui.button('Private Room')) act(async () => { await client.createRoom('coop', true); screen = 'lobby'; });
@@ -1119,12 +1135,45 @@ function starterPicker(current) {
   return out;
 }
 
+/** A player's outfit in the lobby: their choice, else the default for their place. */
+function lookOf(meta, p, room) {
+  const lk = (meta.looks || {})[p.id];
+  return lk >= 0 ? lk : Math.max(0, room.players.indexOf(p)) % LOOKS.templates * LOOKS.palettes;
+}
+/** Four outfits and four colours; returns the chosen look (template × 4 + palette) or -1. */
+function outfitPicker(current) {
+  let out = -1;
+  const r = ui.alloc(92);
+  const b = ui.batch, p = input.pointer, tpl = Math.floor(current / LOOKS.palettes), pal = current % LOOKS.palettes;
+  const w = (r.w - 120) / 4;
+  for (let i = 0; i < 4; i++) {
+    const x = r.x + i * (w + 6), on = tpl === i;
+    const over = p.x >= x && p.x < x + w && p.y >= r.y && p.y < r.y + r.h;
+    b.rect(x, r.y, w, r.h, on ? '#2a4a7a' : over ? '#22324e' : '#18243c', 8);
+    b.rectOutline(x, r.y, w, r.h, on ? '#ffd23f' : '#7fc8ff44', on ? 2 : 1, 8);
+    const look = i * LOOKS.palettes + pal, f = Math.floor(app.time * 2) % 4 === 3 ? 4 : 0;
+    sprite(b, `t${look}_${f}`, x + w / 2 - 24, r.y + 4, 48, 72);
+    b.text(TEMPLATE_NAMES[i], x + w / 2, r.y + 74, { size: 11, weight: 700, align: 'center', color: '#f4f0d8' });
+    if (over && input.pressed('Mouse0')) out = look;
+  }
+  for (let j = 0; j < 4; j++) {
+    const x = r.x + r.w - 110 + (j % 2) * 56, y = r.y + 4 + Math.floor(j / 2) * 44, on = pal === j;
+    const over = p.x >= x && p.x < x + 50 && p.y >= y && p.y < y + 40;
+    b.rect(x, y, 50, 40, PALETTE_COLORS[j], 6);
+    b.rectOutline(x, y, 50, 40, on ? '#ffd23f' : over ? '#ffffff' : '#00000066', on ? 3 : 1, 6);
+    if (over && input.pressed('Mouse0')) out = tpl * LOOKS.palettes + j;
+  }
+  return out;
+}
+
 function soloScreen() {
   ui.panel('solo', { w: 560, title: 'Play Solo' }, () => {
-    ui.label('You and three bot tamers against four Rival tamers. Pick your first partner:', { dim: true, size: 14 });
+    ui.label(`You against ${RIVALS[0].name} ${RIVALS[0].title} of the Umbral Four. Pick your first partner:`, { dim: true, size: 14 });
     const k = starterPicker(solo.starter);
     if (k >= 0) solo.starter = k;
-    ui.label('Rivals', { weight: 800 });
+    const lk = outfitPicker(solo.look);
+    if (lk >= 0) solo.look = lk;
+    ui.label('Difficulty', { weight: 800 });
     ui.row(3, () => DIFFICULTY.forEach((d, i) => { if (ui.button(d.name, { primary: solo.difficulty === i })) solo.difficulty = i; }));
     ui.row(2, () => {
       if (ui.button('Start', { primary: true })) startSolo();
@@ -1141,7 +1190,7 @@ function lobbyScreen() {
   ui.panel('lobby', { w: 580, title: room.private ? `Private co-op · ${room.code}` : 'Quick Co-op' }, () => {
     if (room.private) ui.label(`Share the code ${room.code} with your friends.`, { dim: true, size: 14 });
     if (meta.result) ui.label(`Last match: ${meta.result.winner === 0 ? 'victory' : meta.result.winner === 1 ? 'defeat' : 'draw'} (${meta.result.reason})`, { dim: true, size: 14 });
-    ui.label(`Tamers (${room.players.length}/${room.max}) — bots fill the empty places`, { size: 14, color: TEAM_COLORS[0] });
+    ui.label(`Tamers (${room.players.length}/${room.max}) — one of the Umbral Four rises for each of you`, { size: 14, color: TEAM_COLORS[0] });
     for (const p of room.players) {
       const pk = (meta.picks || {})[p.id];
       const tags = [pk >= 0 ? SPECIES[STARTERS[pk]].name : 'random', p.id === meta.host ? 'host' : '', p.ready ? 'ready' : ''].filter(Boolean).join(' · ');
@@ -1151,8 +1200,10 @@ function lobbyScreen() {
     if (me && room.phase === 'lobby') {
       const k = starterPicker((meta.picks || {})[me.id] ?? 0);
       if (k >= 0) client.send('starter', { starter: k });
+      const lk = outfitPicker(lookOf(meta, me, room));
+      if (lk >= 0) client.send('look', { look: lk });
       if (me.id === meta.host) ui.row(3, () => DIFFICULTY.forEach((d, i) => { if (ui.button(d.name, { primary: diff === i })) client.send('difficulty', { difficulty: i }); }));
-      else ui.label(`Rivals: ${DIFFICULTY[diff].name} (the host chooses)`, { dim: true, size: 13 });
+      else ui.label(`Difficulty: ${DIFFICULTY[diff].name} (the host chooses)`, { dim: true, size: 13 });
     }
     if (room.phase === 'playing') ui.label('Match in progress.', { color: theme.colors.accent, align: 'center' });
     else if (meta.countdown > 0) ui.label(`Starting in ${Math.ceil(meta.countdown)}…`, { color: theme.colors.focus, align: 'center', size: 20, weight: 800 });
@@ -1167,7 +1218,7 @@ function lobbyScreen() {
 
 function controlsScreen() {
   ui.panel('controls', { w: 640, title: 'How to Play' }, () => {
-    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Waves of lane critters march down the west and south lanes; destroy the Rivals’ two towers in a lane, then their Beacon. About 30 minutes a match.', { size: 13, dim: true });
+    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Academy trainers march down the west and south lanes with their critters, and walk home to their academy when it is knocked out; destroy the Umbral Four’s two academies in a lane, then their Beacon. About 30 minutes a match.', { size: 13, dim: true });
     const rows = [
       ['Walk / attack', 'Right-click ground / an enemy (your selected critters attack)'],
       ['Select critters', '1 2 3 · Shift adds · ` selects all · double-tap to look'],
@@ -1177,6 +1228,7 @@ function controlsScreen() {
       ['Bag', '4-9 or click: orbs (then a wild critter), potions, revives'],
       ['Shop and storage', 'B at a Lodge · swap critters with storage there'],
       ['Camera', 'Edges / arrows / middle-drag / wheel · Space: you · Y: lock'],
+      ['Music', 'M: on / off (it changes for roaming, long grass and battles)'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
     ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 13, dim: true });
@@ -1211,13 +1263,31 @@ function attractFrame(width, height, dt) {
 // --- main loop -------------------------------------------------------------------------------------------
 
 /** @type {any} */ (window).__wildbound = {
-  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startSpectate, solo, encode, scene,
+  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startSpectate, solo, encode, scene, music,
 };
 
 connect();
 
+/** Pick the song for the moment: a fight near our tamer, long grass under it, or roaming. */
+function updateMusic(now) {
+  if (input.pressed('KeyM') && !ui.wantsKeyboard) {
+    music.setEnabled(!music.enabled);
+    localStorage.setItem('wildbound.music', music.enabled ? 'on' : 'off');
+    if (G) pushMsg(music.enabled ? 'Music on' : 'Music off (M)', '#c8d4e8');
+  }
+  if (!G || screen !== 'game') { music.play('roam'); return; }
+  const s = G.sess.state, me = tamerOf(G) || s.byId.get(G.follow);
+  if (!me || s.over) { music.play('roam'); return; }
+  const recent = (e) => e && e.on && (s.tick - e.hitAt < 40 || (e.kind === K_CRIT && s.tick - e.atkAt < 40));
+  if (recent(me) || party(s, me).some(recent)) G.battleUntil = now + 6;
+  const cell = Math.floor(me.y / T) * MAP + Math.floor(me.x / T);
+  music.play(now < (G.battleUntil || 0) ? 'battle' : MAP_KIND[cell] === C_TALL ? 'grass' : 'roam');
+}
+const MAP_KIND = buildMap().kind;
+
 app.run(({ dt, width, height }) => {
   if (input.pressed('F3')) showDebug = !showDebug;
+  updateMusic(app.time);
   if (screen === 'game' && G) {
     gameFrame(G, width, height, dt, true);
     gameOverlay(G);

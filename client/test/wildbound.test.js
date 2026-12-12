@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   init, step, hash, get, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
-  K_TAMER, K_CRIT, K_TOWER, R_WILD, R_PARTY,
+  K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, R_WILD, R_PARTY, R_LANE, TR_REST, TR_MARCH, TR_RETURN,
 } from '../../games/wildbound/client/sim.js';
 import { encode, decodeCmd, C, ORD } from '../../games/wildbound/client/cmd.js';
 import { SPECIES, MOVES, ITEMS, GYMS, T, STARTERS, matchup, EL, IT, PARTY } from '../../games/wildbound/client/defs.js';
@@ -14,8 +14,8 @@ import { PixelImage } from '../src/gfx/sprites3d.js';
 const slots1 = [{ slot: 0, id: 'a', name: 'A' }];
 const cmd = (data, slot = 0) => [{ slot, data }];
 function run(s, n, cmds) { for (let i = 0; i < n && !s.over; i++) step(s, i === 0 ? cmds : []); }
-function botGame(seed, ticks) {
-  const s = init({ seed, starters: [-1], difficulty: 1 }, slots1);
+function botGame(seed, ticks, size = 4) {
+  const s = init({ seed, starters: [-1], difficulty: 1, size }, slots1);
   for (const t of s.tamers) t.ctrl = -1;
   const hashes = [];
   for (let t = 0; t < ticks && !s.over; t++) { step(s, []); if (t % 600 === 0) hashes.push(hash(s)); }
@@ -129,7 +129,53 @@ test('wildbound: a full bot match ends with a Beacon destroyed in 20-50 minutes'
   const min = s.tick / 20 / 60;
   assert.ok(min > 20 && min < 50, `took ${min.toFixed(1)} min`);
   assert.ok(s.teams[0].catches + s.teams[1].catches > 10, 'tamers caught critters');
-  assert.ok(s.ents.some((e) => e.kind === K_TOWER && !e.alive));
+  assert.ok(s.ents.some((e) => e.kind === K_ACADEMY && !e.alive));
   assert.deepEqual(placings(s), [s.winner === 0 ? 1 : 2]);
   assert.ok(s.tamers.every((t) => t.kind === K_TAMER));
+});
+
+test('wildbound: one Umbral rival per player, with a stronger starter and their own look', () => {
+  for (const n of [1, 2, 4]) {
+    const slots = Array.from({ length: n }, (_, i) => ({ slot: i, id: 'p' + i, name: 'P' + i }));
+    const s = init({ seed: 5, starterPicks: slots.map(() => 0), looks: slots.map((_, i) => 15 - i), difficulty: 1 }, slots);
+    const mine = s.tamers.filter((t) => t.team === 0), rivals = s.tamers.filter((t) => t.team === 1);
+    assert.equal(mine.length, n); assert.equal(rivals.length, n);
+    assert.ok(mine.every((t) => t.human));
+    assert.deepEqual(mine.map((t) => t.look), slots.map((_, i) => 15 - i));
+    assert.deepEqual(rivals.map((t) => t.look), rivals.map((_, i) => 16 + i));
+    const sp = (t) => SPECIES[get(s, t.party[0]).species];
+    assert.ok(rivals.every((t) => sp(t).rarity > sp(mine[0]).rarity));
+  }
+});
+
+test('wildbound: lane trainers march, walk home when their critter is knocked out, and move when the academy falls', () => {
+  const s = init({ seed: 9, starters: [-1], difficulty: 1 }, slots1);
+  s.passive = [0, 1];
+  const trainers = s.ents.filter((e) => e.kind === K_TRAINER);
+  assert.equal(trainers.length, 24);
+  assert.ok(trainers.every((t) => t.state === TR_REST && !t.on));
+  run(s, 20 * 22);
+  const tr = s.ents.find((e) => e.kind === K_TRAINER && e.team === 0 && e.state === TR_MARCH);
+  assert.ok(tr && tr.on, 'a cadet marches');
+  const c = get(s, tr.crit);
+  assert.ok(c && c.role === R_LANE && SPECIES[c.species].el === EL.PLAIN, 'with a Plain critter');
+  // Knock the critter out: the trainer turns for home and rests there.
+  const home = get(s, tr.home);
+  c.hp = 0; c.alive = false; c.on = false;
+  for (let i = 0; i < 20 * 40 && tr.state !== TR_REST; i++) step(s, []);
+  assert.equal(tr.state, TR_REST); assert.equal(tr.home, home.id); assert.ok(!tr.on);
+  // The academy falls: the next trainer to come back moves to the nearest one still standing.
+  const tr2 = tr;
+  home.alive = false; home.on = false;
+  step(s, []);
+  assert.equal(tr2.state, TR_RETURN, 'leaves the fallen academy');
+  for (let i = 0; i < 20 * 60 && tr2.state !== TR_REST; i++) step(s, []);
+  assert.equal(tr2.state, TR_REST);
+  const now = get(s, tr2.home);
+  assert.ok(now && now.id !== home.id && now.alive && now.team === 0 && (now.kind === K_ACADEMY || now.kind === K_BEACON));
+});
+
+test('wildbound: a 1v1 bot match also ends', () => {
+  const { s } = botGame(3, 20 * 60 * 60, 1);
+  assert.ok(s.over && (s.winner === 0 || s.winner === 1));
 });

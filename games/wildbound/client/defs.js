@@ -18,7 +18,17 @@ export const MAX_LEVEL = 20;
 export const MOVE_LEVELS = [1, 3, 6, 10]; // a species learns its moves at these levels
 
 export const TEAM_COLORS = ['#55b6ff', '#ff6a5a'];
-export const TEAM_NAMES = ['Tamers', 'Rivals'];
+export const TEAM_NAMES = ['Tamers', 'Umbral Four'];
+
+/** The rival tamers, one per player (the first N play). Starters by difficulty: Relaxed, Normal, Hard. */
+export const RIVALS = [
+  { name: 'Vesper', title: 'the Nightbloom', starters: ['Shadecat', 'Shadecat', 'Nightveil'] },
+  { name: 'Morwen', title: 'the Pale', starters: ['Rimehorn', 'Rimehorn', 'Frostfang'] },
+  { name: 'Corvin', title: 'the Stormcrow', starters: ['Voltail', 'Voltail', 'Stormwing'] },
+  { name: 'Ignatius', title: 'the Cinder King', starters: ['Emberhound', 'Emberhound', 'Magmaw'] },
+];
+/** Tamer looks: 0-15 players (template × 4 + palette), 16-19 the Umbral Four, 20-23 gym leaders, 24/25 lane trainers. */
+export const LOOKS = { templates: 4, palettes: 4, rival: 16, gym: 20, cadet: 24, heir: 25 };
 
 // --- elements ------------------------------------------------------------------------------------
 
@@ -244,11 +254,19 @@ export const BADGE_GOLD = 250;
 
 // --- lanes, structures, economy ------------------------------------------------------------------
 
-export const LANE_UNITS = { melee: 'Pipkit', ranged: 'Burrowl', siege: 'Boulderback' };
+// Lane trainers: each side's academies house a fixed roster of young trainers, each with one Plain
+// critter. At every wave call, rested trainers march down their lane behind their critter. When it
+// is knocked out they walk back to their academy (or, if it has fallen, the nearest one still
+// standing on their side, else the base) and rest before marching again.
+export const LANE_UNITS = ['Pipkit', 'Burrowl'];   // melee, ranged (both Plain)
+export const LANE_TRAINERS = 6;  // per lane per side, half homed at each academy
+export const TRAINER = { spd: 24, rest: 6, follow: 1.6, radius: 0.3 }; // rest s at the academy
 export const LANE_LEVEL = (minutes) => 1 + Math.trunc((minutes * 2) / 3);
+export const ACADEMY_LEVEL = 1;  // lane critters gain a level per enemy academy their side has taken
+export const OVERTIME = 40;      // minutes: base Lodges stop defending and Beacons take 50% more damage
 export const WAVE_EVERY = 30;    // s
 export const FIRST_WAVE = 20;    // s
-export const TOWER = { hp: [2600, 3600], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20 }; // dmgGrow per minute
+export const ACADEMY = { hp: [2600, 3600], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20 }; // dmgGrow per minute
 export const BEACON = { hp: 7000, def: 25, radius: 1.8, dmg: 90, range: 7 };
 export const TAMER = { hp: 420, hpGrow: 25, spd: 25, radius: 0.35, respawn: 8, respawnGrow: 1 }; // hpGrow / respawnGrow per minute
 export const FAINT_REVIVE = (level) => 18 + level * 2;   // s in the orb before a fainted critter wakes
@@ -260,7 +278,7 @@ export const XP_RANGE = 10;      // tiles
 export const WILD_RESPAWN = 45;  // s
 export const LEGEND_FIRST = 12 * 60, LEGEND_EVERY = 8 * 60;
 export const DIFFICULTY = [
-  { name: 'Relaxed', cpuGold: 80, cpuXp: 80, think: 8 },
+  { name: 'Relaxed', cpuGold: 65, cpuXp: 65, think: 10 },
   { name: 'Normal', cpuGold: 100, cpuXp: 100, think: 6 },
   { name: 'Hard', cpuGold: 125, cpuXp: 125, think: 4 },
 ];

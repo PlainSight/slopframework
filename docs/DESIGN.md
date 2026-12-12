@@ -33,7 +33,7 @@ with AI assistance ("vibe coded"). It provides:
 | Text | Runtime glyph atlas rasterised from any web font via an offscreen canvas. SDF fonts may come later. |
 | Language | Plain ES modules with JSDoc types, checked by `tsc --checkJs` (`npm run typecheck`). No build step; the source files are the shipped files. |
 | Inputs | Keyboard, mouse/pointer and gamepad in v1. Touch controls in v1.1. |
-| Audio | Small WebAudio wrapper: buffers, procedural tones, volume groups. |
+| Audio | Small WebAudio wrapper: buffers, procedural tones, volume groups; `ChipMusic` plays chiptune songs written as text patterns (pulse, triangle and noise voices through a soft low-pass), scheduled ahead of the audio clock, with cross-fades. |
 | Go | 1.23+. Dependencies: `coder/websocket`, `modernc.org/sqlite`, `golang.org/x/crypto`. |
 | Licence | MIT. JS library and Go module are versioned together. |
 
@@ -45,7 +45,7 @@ client/            JS library (served at /games/lib/slop/)
   src/gfx          WebGL helpers, 2D batch, 3D renderer, fonts, math
   src/ui           immediate-mode UI, theme, hidden text input, account widget
   src/input        keyboard / pointer / gamepad + action bindings
-  src/audio        WebAudio wrapper
+  src/audio        WebAudio wrapper, chiptune sequencer
   src/net          identity, connection, codec, state sync, prediction, rollback
   test/            node --test unit tests
 server/            Go game-server library
@@ -409,16 +409,34 @@ size so menus and the game share one pixel grid.
 
 ## Wildbound
 
-* Co-op only: room kind `coop`, 1–4 people on one team against four CPU
-  Tamers (bots take any empty place on the players' side too). The lobby picks
-  a starter (`starter`, index into `STARTERS`, or random) and the host picks the
-  difficulty (Relaxed, Normal, Hard: CPU gold and xp rates and how often CPU Tamers think).
-  `StartLockstep` params are `{seed, starterPicks, difficulty}`. Results use the
-  same report agreement as the other lockstep games; there are no ratings.
-* Map (`map.js`): two lanes between the bases, each with towers and a beacon
-  (the core) behind them, a Lodge per base, neutral waystations (smaller
+* Co-op only: room kind `coop`, 1–4 people against the Umbral Four, who field
+  one CPU tamer per player (Vesper, Morwen, Corvin, Ignatius, in that order).
+  They play by the same rules and AI as everyone else but start with a stronger
+  critter (`RIVALS` in `defs.js`: a rarer species, and on Hard a rare one a
+  level higher). The lobby picks a starter (`starter`) and an outfit (`look`,
+  0–15 = template × 4 + palette); the host picks the difficulty (Relaxed,
+  Normal, Hard: CPU gold and xp rates and how often CPU tamers think).
+  `StartLockstep` params are `{seed, starterPicks, looks, difficulty}`; a
+  `size` param (tamers per side) fills team 0 with bots for bot-only matches.
+  Results use the same report agreement as the other lockstep games; there are
+  no ratings.
+* Map (`map.js`): two lanes between the bases, each with two academies and a
+  Beacon (the core) behind them, a Lodge per base, neutral waystations (smaller
   Lodges), four gyms, a shrine, and groves of long grass where wild critters
   spawn. Rarity rises with distance from the lanes.
+* Lane trainers (`K_TRAINER`): each side has a fixed roster, six per lane, half
+  living in each of the lane's academies. At every wave call (30 s) the rested
+  ones step out and throw out a Plain critter (Pipkit or Burrowl) at the lane
+  level, then follow a little behind it. They cannot be attacked. When their
+  critter is knocked out they walk home: to their own academy if it stands,
+  else the nearest academy of their side still standing, else the Beacon, and
+  rest there (6 s) before the next call. Losing front academies therefore
+  lengthens the walk and thins the lane, without ever creating or removing
+  trainers. Academies still shoot intruders from the orb in their belfry.
+  Lane critters gain a level for each enemy academy their side has taken, and
+  from minute 40 (overtime) the base Lodges stop hurting intruders and Beacons
+  take 50% more damage, so a match where both sides have lost every academy
+  still ends.
 * Sim (`sim.js`): integer-only, 1/128 tiles, 20 ticks/s, like Thornwood. Each
   Tamer owns up to three party critters plus storage at a Lodge. A party
   critter is either in its Orb (carried) or out; out, it follows its Tamer and
@@ -429,18 +447,35 @@ size so menus and the game share one pixel grid.
   health (`CATCH_HP`) can be caught; the chance depends on its health, rarity,
   the Orb (Lure, Silver, Gold, Star) and status. Gyms hold a leader and their
   team; beating them grants a badge (passive bonuses for the whole team).
+* Art (`art.js`, painted in code at load): 30 critters, each also painted from
+  behind (the same painter with faces, bellies and muzzles left out: `eye` and
+  `px` do nothing, parts marked `face` are skipped, and belly colours are
+  swapped for the body colour). People share one painter (`person`) driven by
+  a description (hat, hair, top, legs, cape, collar...): frames 0–3 are
+  standing, two walking steps and a throw (an orb raised overhead), 4–7 the
+  same from behind. Looks: 4 player templates × 4 palettes, the Umbral Four
+  (dark, caped, drawn 20% larger), 4 gym leaders, cadets (cap and shorts) and
+  Umbral heirs (blazer and bow tie).
 * Rendering (`render.js`): the Thornwood terrain and parts code, an
   orthographic camera from the players' base, and all characters as billboards
-  through `SpriteBatch3D` (`client/src/gfx/sprites3d.js`): a `SpriteAtlas` of
-  `PixelImage`s painted in code (`art.js`: 30 critters, 12 Tamer looks with
-  walk frames, Orbs, items, badges), drawn with `Renderer3D.drawSprites`
-  (alpha-tested, so they also cast shadows). Squash, hop, lunge and flip by
-  screen direction give the sprites motion. Long grass is instanced tufts that
-  sway and part around units.
+  through `SpriteBatch3D` (`client/src/gfx/sprites3d.js`), drawn with
+  `Renderer3D.drawSprites` (alpha-tested, so they also cast shadows). Facing
+  comes from movement on screen (or the target): left/right mirrors the
+  sprite, up the screen shows its back. The throw frame plays when a tamer or
+  trainer sends a critter out, recalls one or throws an Orb. Squash, hop and
+  lunge give the sprites motion. Academies are schoolhouses with a gable roof
+  and a belfry in the team colour. Long grass is instanced tufts that sway and
+  part around units.
+* Music (`music.js`, played by the library's `ChipMusic`): three short
+  original loops — roaming (C major), long grass (A minor, sparse) and battle
+  (E minor, quicker) — chosen each frame from the player's tamer: a fight
+  involving it or its party in the last two seconds holds the battle tune for
+  six more, standing in long grass picks the grass tune. Songs cross-fade;
+  M toggles music.
 * Controls: right-click moves or orders the selected critters; 1–3 select,
   F/G send out or recall, Q/W/E/R queue moves, 4–9 use bag items (Orbs aim at
-  wild critters), B shop, Tab scoreboard. Spectating bot matches works like
-  Thornwood's.
+  wild critters), B shop, Tab scoreboard, M music. Spectating bot matches works
+  like Thornwood's.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running
