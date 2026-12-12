@@ -241,6 +241,10 @@ export const IT = Object.freeze({ LURE: 0, SILVER: 1, GOLD_ORB: 2, STAR: 3, POTI
 export const SELL_PCT = 50;
 /** Seconds after buying an orb before the Lodges will sell you another (any kind). */
 export const CATCH_HP = 40;      // wild critters below this health % can be caught
+// Low-level wild critters are easy: catchable at any health up to level CATCH_ANY_LEVEL, and a bonus
+// catch chance (%) by level (index = level) on top of the health-based chance.
+export const CATCH_ANY_LEVEL = 2;
+export const CATCH_LOW_LEVEL = [0, 60, 40, 20, 10];
 export const ORB_RANGE = 7;      // tiles from the tamer
 export const THROW_RANGE = 7;    // sending a critter out
 export const RECALL_RANGE = 14;
@@ -286,7 +290,6 @@ export const GUARD = {
 export const WILD_STATS = { hp: 58, atk: 52, def: 80 }; // % for common (rarity 0) wild critters: easy early fights
 export const BEACON = { hp: 10000, def: 25, radius: 1.8, dmg: 90, range: 7 };
 export const TAMER = { hp: 420, hpGrow: 25, spd: 25, radius: 0.35, respawn: 8, respawnGrow: 1 }; // hpGrow / respawnGrow per minute
-export const FAINT_REVIVE = (level) => 18 + level * 2;   // s in the orb before a fainted critter wakes
 export const ORB_REGEN = 60;     // s for a critter resting in its orb to heal from empty to full
 export const START_GOLD = 300;
 export const PASSIVE_GOLD = 2;   // per second

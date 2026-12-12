@@ -2,7 +2,7 @@
 //   import { createApp, GameClient, RollbackSession } from '../lib/slop/index.js';
 // (relative path from a game page served at <site>/<game>/)
 
-export { App, createApp } from './core/app.js';
+export { App, createApp, drawArrowCursor } from './core/app.js';
 export { startLoop } from './core/loop.js';
 export { Emitter } from './core/events.js';
 

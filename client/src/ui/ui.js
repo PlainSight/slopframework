@@ -441,7 +441,7 @@ export class UI {
     const id = this._id(label, o);
     const p = this._pointer();
     const labelW = r.w * 0.38;
-    const track = { x: r.x + labelW, y: r.y, w: r.w - labelW - 50, h: r.h };
+    const track = { x: r.x + labelW, y: r.y, w: r.w - labelW - Math.max(50, t.fontSize * 4.4), h: r.h };
     const hover = p.active && inside(track, p.x, p.y);
     const focused = this._focusable(id);
     if (hover && p.pressed) { this.active = id; this.focus = id; }

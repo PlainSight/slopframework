@@ -23,7 +23,10 @@ export class Input {
     /** @type {Map<string, string[]>} */ this.bindings = new Map();
     /** Typed characters this frame (for games; UI text fields use the hidden input). */
     this.typed = '';
-    this.pointer = { x: 0, y: 0, down: false, pressed: false, released: false, wheel: 0, active: false, type: 'mouse' };
+    /** locked: the pointer is locked to the element (see lockPointer); x/y then follow the mouse's movement, kept inside the element. */
+    this.pointer = { x: 0, y: 0, down: false, pressed: false, released: false, wheel: 0, active: false, type: 'mouse', locked: false };
+    /** When true, a click on the element while the page is fullscreen re-locks the pointer (set by App.setFullscreen). */
+    this.autoLock = false;
     this._padPrev = new Set();
     this.element = element;
     /** @type {Set<string>} key combos whose browser default is suppressed (see capture) */
@@ -47,15 +50,22 @@ export class Input {
 
     const el = element || window;
     const pos = (/** @type {PointerEvent} */ e) => {
-      const r = element ? element.getBoundingClientRect() : { left: 0, top: 0 };
-      this.pointer.x = e.clientX - r.left;
-      this.pointer.y = e.clientY - r.top;
+      const r = element ? element.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      if (this.pointer.locked) {
+        // The system cursor is hidden and still: move a virtual one by the mouse's motion.
+        this.pointer.x = Math.max(0, Math.min(r.width - 1, this.pointer.x + (e.movementX || 0)));
+        this.pointer.y = Math.max(0, Math.min(r.height - 1, this.pointer.y + (e.movementY || 0)));
+      } else {
+        this.pointer.x = e.clientX - r.left;
+        this.pointer.y = e.clientY - r.top;
+      }
       this.pointer.type = e.pointerType;
       this.pointer.active = true;
     };
     el.addEventListener('pointermove', (e) => pos(/** @type {PointerEvent} */ (e)));
     el.addEventListener('pointerdown', (e) => {
       const pe = /** @type {PointerEvent} */ (e);
+      if (this.autoLock && !this.pointer.locked && document.fullscreenElement && pe.pointerType === 'mouse') this.lockPointer(true);
       pos(pe);
       const code = 'Mouse' + pe.button;
       if (!this.down.has(code)) this._pressed.add(code);
@@ -75,6 +85,7 @@ export class Input {
     el.addEventListener('pointercancel', up);
     el.addEventListener('wheel', (e) => { this.pointer.wheel += /** @type {WheelEvent} */ (e).deltaY; }, { passive: true });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('pointerlockchange', () => { this.pointer.locked = !!element && document.pointerLockElement === element; });
 
     this.bind('ui_up', ['ArrowUp', 'Pad:Up', 'Pad:LStickUp']);
     this.bind('ui_down', ['ArrowDown', 'Pad:Down', 'Pad:LStickDown']);
@@ -103,6 +114,23 @@ export class Input {
   /** The capture() name of a key event. @param {KeyboardEvent} e */
   static combo(e) {
     return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
+  }
+
+  /**
+   * Lock (or release) the mouse pointer to the element. While locked the
+   * system cursor is hidden and cannot reach the screen edges (so browser
+   * overlays such as Chrome's fullscreen exit button never appear); pointer.x/y
+   * follow the mouse's movement and the App draws a cursor there. Locking must
+   * come from a user gesture; the browser releases it on Escape (except under a
+   * keyboard lock) or when the page loses focus.
+   * @param {boolean} on
+   */
+  lockPointer(on) {
+    const el = /** @type {any} */ (this.element);
+    if (!el || !el.requestPointerLock) return;
+    if (!on) { if (document.pointerLockElement === el) document.exitPointerLock(); return; }
+    if (document.pointerLockElement === el) return;
+    try { const p = el.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch { /* not allowed now */ }
   }
 
   /** Bind an action name to input codes (replaces existing). @param {string} action @param {string[]} codes */

@@ -17,6 +17,7 @@ import { defaultTheme } from '../ui/theme.js';
  * @property {number} [maxPixelRatio] cap devicePixelRatio (default 2)
  * @property {string[]} [fonts] CSS font specs to load before starting, e.g. ['16px "Press Start 2P"']
  * @property {boolean} [smoothText] false for pixel fonts (nearest filtering)
+ * @property {boolean} [pointerLock] lock the mouse pointer while fullscreen and draw the cursor in-game (see setFullscreen)
  */
 
 /**
@@ -74,6 +75,17 @@ export class App {
     this.frameCount = 0;
     this.fps = 60;
     this._raf = 0;
+    /** Lock the pointer whenever the page is fullscreen (AppOptions.pointerLock). */
+    this.pointerLock = !!o.pointerLock;
+    /**
+     * Draws the cursor while the pointer is locked: (batch, x, y) => void, in CSS px.
+     * Replace it for a custom cursor; null draws none.
+     * @type {((batch: Batch2D, x: number, y: number) => void) | null}
+     */
+    this.cursor = drawArrowCursor;
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement) { this.input.autoLock = false; this.input.lockPointer(false); }
+    });
     this._resize();
     new ResizeObserver(() => this._resize()).observe(canvas);
     window.addEventListener('resize', () => this._resize());
@@ -103,18 +115,27 @@ export class App {
    * for themselves (Ctrl+W/T/N, Ctrl+Tab, Escape) to the game; the player
    * then holds Escape to leave fullscreen. Browsers without the Keyboard Lock
    * API just go fullscreen.
+   *
+   * With `lockPointer` (default: AppOptions.pointerLock) the mouse pointer is
+   * locked to the canvas too and the app draws the cursor (`app.cursor`), so
+   * the real pointer never reaches the top of the screen and the browser's
+   * "exit fullscreen" button never appears. If the lock is lost (Escape
+   * without a keyboard lock, switching windows), the next click re-locks it.
    * @param {boolean} [on] default: toggle
-   * @param {{lockKeys?: boolean}} [o]
+   * @param {{lockKeys?: boolean, lockPointer?: boolean}} [o]
    */
-  async setFullscreen(on = !this.fullscreen, { lockKeys = true } = {}) {
+  async setFullscreen(on = !this.fullscreen, { lockKeys = true, lockPointer = this.pointerLock } = {}) {
     const kb = /** @type {any} */ (navigator).keyboard;
     if (!on) {
+      this.input.autoLock = false;
+      this.input.lockPointer(false);
       if (kb && kb.unlock) kb.unlock();
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
       return;
     }
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
     if (lockKeys && kb && kb.lock && document.fullscreenElement) await kb.lock().catch(() => {});
+    if (lockPointer && document.fullscreenElement) { this.input.autoLock = true; this.input.lockPointer(true); }
     this.canvas.focus();
   }
 
@@ -147,6 +168,8 @@ export class App {
       this.r3d.end();
       this.batch.flush();
       this.ui.end();
+      const p = this.input.pointer;
+      if (p.locked && this.cursor) this.cursor(this.uiBatch, Math.round(p.x), Math.round(p.y));
       this.uiBatch.flush();
       this.input.endFrame();
     };
@@ -154,6 +177,23 @@ export class App {
   }
 
   stop() { cancelAnimationFrame(this._raf); }
+}
+
+// A pixel arrow (1 = outline, 2 = fill), drawn 2 CSS px per pixel with its tip at the pointer.
+const ARROW = [
+  '1', '11', '121', '1221', '12221', '122221', '1222221', '12222221', '122222221', '1222222221',
+  '12222211111', '1221221', '121 1221', '11  1221', '1    1221', '     1221', '      11',
+];
+/** The default locked-pointer cursor. @param {Batch2D} b @param {number} x @param {number} y */
+export function drawArrowCursor(b, x, y) {
+  const S = 2;
+  ARROW.forEach((row, j) => {
+    for (let i = 0; i < row.length; i++) {
+      const c = row[i];
+      if (c === '1') b.rect(x + i * S, y + j * S, S, S, '#101018');
+      else if (c === '2') b.rect(x + i * S, y + j * S, S, S, '#ffffff');
+    }
+  });
 }
 
 /**

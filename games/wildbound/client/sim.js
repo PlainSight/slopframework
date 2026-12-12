@@ -6,9 +6,9 @@
 // every client.
 import {
   T, S, MAP, TEAM_SIZE, PARTY, STORAGE, BAG, MAX_LEVEL, MOVE_LEVELS, SPECIES, MOVES, MV, ITEMS, IT, GYMS, RARITY,
-  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, ORB_RANGE,
+  matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, CATCH_ANY_LEVEL, CATCH_LOW_LEVEL, ORB_RANGE,
   THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
-  FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
+  FIRST_WAVE, ACADEMY, BEACON, TAMER, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
   RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP, DMG_PCT, TOWERS_ATTACK, GUARD, WILD_STATS,
 } from './defs.js';
@@ -481,7 +481,7 @@ function kill(s, t, src) {
 /** A party critter faints: back into its orb until it wakes (or is revived at a Lodge). */
 function faint(s, e) {
   e.on = false; e.hp = 0; e.queue = []; e.order = null; e.dash = null; e.knock = null; e.burn = null;
-  e.faintUntil = s.tick + sec(FAINT_REVIVE(e.level));
+  e.faintUntil = 0;
   ev(s, { k: 'faint', id: e.id, owner: e.owner });
 }
 
@@ -524,9 +524,8 @@ function stepStatus(s, e) {
     if (e.knock) stepKnock(s, e);
   }
   if (e.kind === K_CRIT && e.role === R_PARTY && !e.on) {
-    // In the orb: fainted critters wake after a while; others recover.
-    if (e.hp <= 0) { if (s.tick >= e.faintUntil) { e.hp = div(e.maxhp * 30, 100); ev(s, { k: 'wake', id: e.id, owner: e.owner }); } }
-    else if (s.tick % S === 0) heal(e, imax(1, div(e.maxhp + div(ORB_REGEN, 2), ORB_REGEN)));
+    // In the orb: others recover; fainted critters stay down until the base revives them (or a Revive).
+    if (e.hp > 0 && s.tick % S === 0) heal(e, imax(1, div(e.maxhp + div(ORB_REGEN, 2), ORB_REGEN)));
   }
   if (e.capture && s.tick >= e.capture.until) resolveCapture(s, e);
 }
@@ -664,7 +663,7 @@ export function catchError(s, tm, w) {
   if (!w || w.kind !== K_CRIT || !w.on) return 'No target';
   if (w.role !== R_WILD) return w.role === R_GYM ? 'Gym critters can’t be caught' : 'Only wild critters can be caught';
   if (w.capture) return 'Already being caught';
-  if (div(w.hp * 100, w.maxhp) > CATCH_HP) return 'Too strong: weaken it first';
+  if (div(w.hp * 100, w.maxhp) > catchHp(w)) return 'Too strong: weaken it first';
   if (tm.party.length >= PARTY && tm.storage.length >= STORAGE) return 'Party and storage are full';
   if (!within(tm, w, tiles(ORB_RANGE) + 64)) return 'Out of range';
   return '';
@@ -673,12 +672,14 @@ export function catchError(s, tm, w) {
 export function catchChance(w, it) {
   const hpPct = div(w.hp * 100, w.maxhp);
   const base = RARITY[w.rarity].catch * ITEMS[it].mult;
-  return clampi(div(base * (140 - hpPct * 2), 10000), 5, 95);
+  return clampi(imax(0, div(base * (140 - hpPct * 2), 10000)) + (CATCH_LOW_LEVEL[w.level] || 0), 5, 95);
 }
+/** The health % a wild critter must be at or below to be caught (any health for the lowest levels). */
+export const catchHp = (w) => (w.level <= CATCH_ANY_LEVEL ? 100 : CATCH_HP);
 function landOrb(s, p, t) {
   const tm = get(s, p.src);
   if (!tm || !t.alive || !t.on || t.role !== R_WILD || t.capture) { ev(s, { k: 'miss', x: p.x, y: p.y, owner: p.src }); return; }
-  if (div(t.hp * 100, t.maxhp) > CATCH_HP) { ev(s, { k: 'bounce', id: t.id, owner: tm.id }); t.aggro = tm.id; return; }
+  if (div(t.hp * 100, t.maxhp) > catchHp(t)) { ev(s, { k: 'bounce', id: t.id, owner: tm.id }); t.aggro = tm.id; return; }
   t.capture = { by: tm.id, until: s.tick + sec(1.6), chance: catchChance(t, p.it), it: p.it };
   t.dash = null; t.knock = null; t.burn = null;
   ev(s, { k: 'capture', id: t.id, owner: tm.id, chance: t.capture.chance, it: p.it });
@@ -1110,7 +1111,7 @@ function stepTower(s, e) {
   ev(s, { k: 'tatk', id: e.id, tgt: t.id });
 }
 
-/** Lodges heal (and wake) the party of tamers nearby; base Lodges also drive enemies away. */
+/** Lodges heal the party of tamers nearby; only the base Lodge wakes fainted critters. */
 function stepLodge(s, l) {
   if (s.tick % 5 !== 0) return;
   const r = tiles(SHOP_RANGE);
@@ -1121,7 +1122,7 @@ function stepLodge(s, l) {
     for (const id of tm.party) {
       const e = get(s, id);
       if (e.on && !within(e, l, r + tiles(3))) continue;
-      if (e.hp <= 0) { e.hp = div(e.maxhp, 4); e.faintUntil = 0; ev(s, { k: 'wake', id: e.id, owner: tm.id }); }
+      if (e.hp <= 0) { if (l.base) { e.hp = div(e.maxhp, 4); ev(s, { k: 'wake', id: e.id, owner: tm.id }); } }
       else heal(e, div(e.maxhp, 12));
     }
   }
@@ -1361,7 +1362,7 @@ function botThink(s, tm) {
     if (ph >= 95 && tm.hp * 100 >= tm.maxhp * 90) B.home = false;
     else { for (const e of party) if (e.on) recall(s, e); if (!within(tm, { x: lodge[0], y: lodge[1] }, tiles(3))) botMove(s, tm, lodge[0], lodge[1]); return; }
   }
-  if (ph < 30 || !awake.length || tm.hp * 100 < tm.maxhp * 35) {
+  if (ph < 30 || awake.length * 2 < party.length || tm.hp * 100 < tm.maxhp * 35) {
     // Patch up with potions before giving up.
     const pi = bagSlot(tm, (I) => I.kind === 'potion');
     const hurtOne = party.findIndex((e) => e.hp > 0 && e.hp * 100 < e.maxhp * 45);
@@ -1382,7 +1383,7 @@ function botThink(s, tm) {
       const orb = bagSlot(tm, (I) => I.kind === 'orb');
       if (orb < 0) { B.quarry = 0; return; }
       const hpPct = div(w.hp * 100, w.maxhp);
-      if (hpPct <= CATCH_HP - 8 || (hpPct <= CATCH_HP && w.rarity >= 2)) {
+      if (catchChance(w, IT.LURE) >= 50 || hpPct <= CATCH_HP - 8 || (hpPct <= CATCH_HP && w.rarity >= 2)) {
         for (const e of out(s, tm)) { e.order = null; e.tgt = 0; e.queue = []; }
         // Back the party off while the orb flies.
         for (const e of out(s, tm)) e.hitBy = 0;

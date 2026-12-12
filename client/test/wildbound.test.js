@@ -136,11 +136,18 @@ test('wildbound: catching a weakened wild critter', () => {
   const tm = me(s);
   tm.bag[0] = { it: IT.SILVER, n: 10 };
   s.passive = [0, 1];
-  run(s, 20 * 10, []); // groves fill
+  run(s, 20 * 35, []); // groves fill (inner ones after ~30 s)
   const w = s.ents.find((e) => e.kind === K_CRIT && e.role === R_WILD && e.rarity === 0);
   assert.ok(w, 'a wild critter spawned');
+  const strong = s.ents.find((e) => e.kind === K_CRIT && e.role === R_WILD && e.level > 2);
+  assert.ok(strong, 'a stronger wild critter spawned');
+  tm.x = strong.x + 3 * T; tm.y = strong.y; tm.px = tm.x; tm.py = tm.y;
+  assert.equal(catchError(s, tm, strong), 'Too strong: weaken it first');
+  // Level-1 commons can be caught at full health, with a good chance.
   tm.x = w.x + 3 * T; tm.y = w.y; tm.px = tm.x; tm.py = tm.y;
-  assert.equal(catchError(s, tm, w), 'Too strong: weaken it first');
+  assert.equal(w.level, 1);
+  assert.equal(catchError(s, tm, w), '');
+  assert.ok(catchChance(w, IT.LURE) >= 50, `full-health level 1 chance ${catchChance(w, IT.LURE)}`);
   w.hp = Math.max(1, Math.floor(w.maxhp / 10));
   assert.equal(catchError(s, tm, w), '');
   assert.ok(catchChance(w, IT.SILVER) >= 80);
@@ -239,4 +246,18 @@ test('wildbound: lane trainers march, walk home when their critter is knocked ou
 test('wildbound: a 1v1 bot match also ends', () => {
   const { s } = botGame(3, 20 * 60 * 60, 1);
   assert.ok(s.over && (s.winner === 0 || s.winner === 1));
+});
+
+test('wildbound: fainted critters stay down until their tamer reaches the base', () => {
+  const s = init({ seed: 3, starters: [-1], difficulty: 1 }, slots1);
+  s.passive = [0, 1];
+  const tm = me(s), c = get(s, tm.party[0]);
+  const [lx, ly] = buildMap().lodges[0];
+  tm.x = tm.px = 48 * T; tm.y = tm.py = 44 * T;
+  c.hp = 0;
+  run(s, 20 * 90, []);
+  assert.equal(c.hp, 0, 'no waking up in the orb');
+  tm.x = tm.px = lx; tm.y = tm.py = ly;
+  run(s, 20, []);
+  assert.ok(c.hp > 0, 'revived at the base');
 });

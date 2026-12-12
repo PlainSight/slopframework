@@ -258,6 +258,22 @@ tagged with the sender's slot. For games that need no server logic.
 * Presentation: 2D boards in front of a procedurally animated 3D environment that
   reacts to play.
 
+## Fullscreen and pointer lock
+
+`app.setFullscreen()` goes fullscreen and, in Chrome/Edge, takes a keyboard
+lock so browser shortcuts reach the game. With `createApp({ pointerLock: true })`
+(or `setFullscreen(true, { lockPointer: true })`) it also locks the mouse
+pointer to the canvas: the system cursor is hidden and held still, so it never
+reaches the top edge and Chrome's "exit fullscreen" button never appears.
+`input.pointer` then moves by the mouse's movement (`movementX/Y`), kept inside
+the canvas, with `pointer.locked` set, and the app draws a cursor there after
+the UI (`app.cursor`, by default `drawArrowCursor`, a 2× pixel arrow; set it to
+your own `(batch, x, y) => …` or null). If the browser drops the lock (Escape
+without a keyboard lock, another window), the next click while fullscreen locks
+it again; leaving fullscreen releases it. Edge-of-screen camera panning keeps
+working because the virtual pointer stops at the canvas edges. Wildbound turns
+it on.
+
 ## Pixel toolkit
 
 `PixelView` is an off-screen canvas at a fixed low resolution (e.g. 384×216),
@@ -457,8 +473,14 @@ size so menus and the game share one pixel grid.
   Critters gain xp from fights (`xpToNext(L) = 80 + 70·L`) and learn up to four
   moves from their species list. Damage uses the move's element against the
   target's: ×2, ×½ or ×1 (`defs.js` has the chart). A wild critter below 40%
-  health (`CATCH_HP`) can be caught; the chance depends on its health, rarity,
-  the Orb (Lure, Silver, Gold, Star) and status. Orbs are expensive
+  health (`CATCH_HP`) can be caught, or at any health up to level 2
+  (`CATCH_ANY_LEVEL`); the chance depends on its health, rarity, the Orb
+  (Lure, Silver, Gold, Star) and status, plus a low-level bonus
+  (`CATCH_LOW_LEVEL`: +60% at level 1, +40% at 2, +20% at 3, +10% at 4), so a
+  full-health level-1 critter is a 60% catch with a Lure Orb. A critter that
+  faints stays down in its orb until its tamer reaches the base (the base Lodge
+  or its healing machine wakes it) or uses a Revive; waystations only heal the
+  conscious. Bots head home when half their party is down. Orbs are expensive
   (Lure 800, Silver 1400, Gold 2400, Star 4200 gold): tamers start with none,
   and a Lure Orb costs what an average player has about four minutes in
   (300 starting gold plus ~500 earned). There is no other limit. A throw uses
@@ -496,7 +518,8 @@ size so menus and the game share one pixel grid.
   (E minor, quicker) — chosen each frame from the player's tamer: a fight
   involving it or its party in the last two seconds holds the battle tune for
   six more, standing in long grass picks the grass tune. Songs cross-fade;
-  M toggles music.
+  M toggles music, and the main and pause menus have Music and Sound volume
+  sliders (the library's `music` and `sfx` volume groups), saved locally.
 * Healing centre: the base Lodge is a brick-and-mint building with a flat,
   diamond-tiled roof and a healing machine outside. A tamer who walks within
   `HEAL_RANGE` of it has every critter in its orbs healed to full, fainted

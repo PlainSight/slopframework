@@ -9,7 +9,7 @@ import {
 } from '../lib/slop/index.js';
 import {
   wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, R_GUARD, NEUTRAL,
-  movesKnown, moveError, moveOf, hostile, isProtected, atLodge, atBase, inCommand, buyError, catchError, catchChance, placings,
+  movesKnown, moveError, moveOf, hostile, isProtected, atLodge, atBase, inCommand, buyError, catchError, catchChance, catchHp, placings,
 } from './sim.js';
 import { encode, ORD } from './cmd.js';
 import {
@@ -26,7 +26,7 @@ const theme = createTheme(pixelTheme, {
   fontSize: 16, titleSize: 24, padding: 14, gap: 8, rowHeight: 34, bevel: 2,
   colors: { overlay: '#0b0914aa' },
 });
-const app = await createApp({ clearColor: [0.06, 0.1, 0.08], theme });
+const app = await createApp({ clearColor: [0.06, 0.1, 0.08], theme, pointerLock: true });
 const { ui, input, audio, gl, r3d } = app;
 const id = identity();
 const client = new GameClient({ game: 'wildbound' });
@@ -52,6 +52,16 @@ let G = null;
 const music = new ChipMusic(audio);
 for (const [k, v] of Object.entries(SONGS)) music.add(k, v);
 music.enabled = localStorage.getItem('wildbound.music') !== 'off';
+// Music and sound-effect volumes (0..1), kept between visits.
+for (const [k, d] of [['music', 0.6], ['sfx', 1]]) audio.setVolume(k, Number(localStorage.getItem('wildbound.vol.' + k) ?? d));
+/** Two sliders for the music and sound-effect volumes. */
+function volumeSliders() {
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  for (const [k, name] of [['music', 'Music'], ['sfx', 'Sound']]) {
+    const v = ui.slider(name, audio.volumes[k], 0, 1, { step: 0.05, format: pct });
+    if (v !== audio.volumes[k]) { audio.setVolume(k, v); localStorage.setItem('wildbound.vol.' + k, String(v)); if (k === 'sfx') sfx.click(); }
+  }
+}
 let attract = null;
 
 async function connect() {
@@ -235,7 +245,7 @@ function onTick(g) {
       case 'recall': if (mine(ev.owner)) sfx.recall(); break;
       case 'healed': if (mine(ev.owner)) { sfx.heal(ev.n); pushMsg('Your critters are fully healed!', '#a8ffb8'); } break;
       case 'buy': if (mine(ev.owner)) sfx.buy(); break;
-      case 'faint': if (mine(ev.owner)) { sfx.faint(); const c = s.byId.get(ev.id); pushMsg(`${c ? critName(c) : 'Your critter'} fainted!`, '#ff8a8a'); } break;
+      case 'faint': if (mine(ev.owner)) { sfx.faint(); const c = s.byId.get(ev.id); pushMsg(`${c ? critName(c) : 'Your critter'} fainted! Revive it at the base (or use a Revive).`, '#ff8a8a'); } break;
       case 'wake': if (mine(ev.owner)) { const c = s.byId.get(ev.id); pushMsg(`${c ? critName(c) : 'Your critter'} is ready again.`, '#a8ffb8'); } break;
       case 'level': if (mine(ev.owner)) { sfx.level(); const c = s.byId.get(ev.id); if (c) pushMsg(`${critName(c)} grew to level ${ev.level}!`, '#c9a8ff'); } break;
       case 'learn': if (mine(ev.owner)) { const c = s.byId.get(ev.id); if (c) pushMsg(`${critName(c)} learned ${moveOf(c, ev.slot).name}! (${'QWER'[ev.slot]})`, '#ffe680'); } break;
@@ -416,7 +426,7 @@ function toggleOut(g, me, members) {
     const c = s.byId.get(me.party[i]);
     if (!c) return;
     if (c.on) { if (near(me, c)) send(g, encode.recall(i)); else fail(`${critName(c)} is too far away to recall`); return; }
-    if (c.hp <= 0) { fail(`${critName(c)} has fainted — use a Revive or wait.`); return; }
+    if (c.hp <= 0) { fail(`${critName(c)} has fainted — revive it at the base or use a Revive.`); return; }
     if (!me.on) { fail('You are down'); return; }
     const off = (k - (members.length - 1) / 2) * 1.2;
     send(g, encode.throwOut(i, (gp[0] + off) * T, (gp[1] - off) * T));
@@ -722,7 +732,7 @@ function drawParty(g, b, me, width, height, hit) {
       b.text(aiming ? 'CLICK A WILD CRITTER' : orb >= 0 ? `CLICK TO CATCH (${me.bag[orb].n})` : 'BUY AN ORB TO CATCH', x + 56, y + 38, { size: S1, color: aiming ? PAL.gold : orb >= 0 ? '#a8ffb8' : PAL.dim });
       if (over) {
         tip = orb >= 0
-          ? { title: 'Catch a critter', lines: [`Throws your ${ITEMS[me.bag[orb].it].name}: weaken a wild critter`, `below ${CATCH_HP}% health, then click it.`, '!The orb is used up even if the catch fails', '!Only wild critters can be caught'], x }
+          ? { title: 'Catch a critter', lines: [`Throws your ${ITEMS[me.bag[orb].it].name}: weaken a wild critter`, `below ${CATCH_HP}% health (level 1–2: any health),`, 'then click it.', '!The orb is used up even if the catch fails', '!Only wild critters can be caught'], x }
           : { title: 'No orbs', lines: ['Orbs are sold at Lodges, and they are costly.', 'Each throw uses one up, caught or not.'], x };
         if (input.pressed('Mouse0')) startCatch(g, me);
       }
@@ -740,7 +750,7 @@ function drawParty(g, b, me, width, height, hit) {
     bar(b, tx, y + 32, tw, 7, hf, hpCol(hf));
     const xf = c.level >= MAX_LEVEL ? 1 : c.xp / xpToNext(c.level);
     bar(b, tx, y + 39, tw, 3, xf, '#7fb8ff');
-    const st = fainted ? `FAINTED ${Math.max(0, Math.ceil((c.faintUntil - s.tick) / TICK_RATE))}S` : far ? 'TOO FAR' : c.on ? (c.queue.length ? `OUT · ${c.queue.length} QUEUED` : 'OUT') : 'IN ORB';
+    const st = fainted ? 'FAINTED' : far ? 'TOO FAR' : c.on ? (c.queue.length ? `OUT · ${c.queue.length} QUEUED` : 'OUT') : 'IN ORB';
     b.text(st, tx, y + 48, { size: S1, color: fainted ? '#ff8a8a' : far ? '#ffb06a' : c.on ? '#a8ffb8' : PAL.dim });
     // Move readiness pips.
     const known = movesKnown(c);
@@ -936,7 +946,7 @@ function drawHoverTip(g, b) {
     sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_GUARD ? 'Academy leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, ELEMENTS[e.el].name, `Lv ${e.level}`].join(' · ');
     if (e.role === R_WILD && me) {
       const pct = Math.floor(e.hp * 100 / e.maxhp), orb = me.bag.find((it) => it && ITEMS[it.it].kind === 'orb');
-      if (pct > CATCH_HP) hint = `Weaken below ${CATCH_HP}% to catch`;
+      if (pct > catchHp(e)) hint = `Weaken below ${catchHp(e)}% to catch`;
       else { hint = orb ? `Catchable! ${catchChance(e, orb.it)}% with a ${ITEMS[orb.it].name}` : 'Catchable — buy orbs at a Lodge'; hintCol = '#8affb0'; }
     } else if (e.role !== R_WILD && e.role !== R_PARTY) hint = '';
     else if (e.role === R_PARTY && e.owner !== g.tamer) hint = 'Owned — can’t be caught';
@@ -1070,7 +1080,7 @@ function drawBars(g) {
       b.circle(sx + w / 2 + 6, sy + 2, 4, ELEMENTS[e.el].color);
       if (e.role === R_WILD) {
         if (e.rarity >= 2) b.text(RARITY[e.rarity].name, sx, sy - 15, { size: 8, weight: 800, align: 'center', color: RARITY[e.rarity].color });
-        if (e.hp * 100 <= e.maxhp * CATCH_HP && me) {
+        if (e.hp * 100 <= e.maxhp * catchHp(e) && me) {
           const pulse = 0.6 + 0.4 * Math.sin(app.time * 8);
           sprite(b, orb ? 'orb' + orb.it : 'orb0', sx + w / 2 + 12, sy - 6, 14, 14, { color: `rgba(255,255,255,${pulse})` });
         }
@@ -1202,6 +1212,7 @@ function gameOverlay(g) {
     ui.panel('pause', { w: 340, title: 'Menu', overlay: true }, () => {
       if (ui.button('Resume', { primary: true })) g.menu = false;
       if (ui.button(app.fullscreen ? 'Exit fullscreen' : 'Fullscreen')) app.setFullscreen();
+      volumeSliders();
       if (isOffline(g)) {
         if (ui.button(g.sess.paused ? 'Unpause' : 'Pause')) g.sess.paused = !g.sess.paused;
         const speeds = g.kind === 'spectate' ? SPEEDS : [1, 1.5, 2];
@@ -1254,6 +1265,7 @@ function menuScreen(width, height) {
       if (ui.button('Account')) screen = 'account';
       if (ui.button(app.fullscreen ? 'Exit fullscreen' : 'Fullscreen')) app.setFullscreen();
     });
+    volumeSliders();
   });
 }
 
@@ -1408,7 +1420,7 @@ function attractFrame(width, height, dt) {
 // --- main loop -------------------------------------------------------------------------------------------
 
 /** @type {any} */ (window).__wildbound = {
-  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startSpectate, solo, encode, scene, music,
+  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startSpectate, solo, encode, scene, music, app,
 };
 
 connect();
