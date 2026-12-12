@@ -7,7 +7,7 @@
 import {
   T, S, MAP, TEAM_SIZE, PARTY, STORAGE, BAG, MAX_LEVEL, MOVE_LEVELS, SPECIES, MOVES, MV, ITEMS, IT, GYMS, RARITY,
   matchup, statAt, GROWTH, xpToNext, xpFor, MELEE_RANGE, RANGED_RANGE, ATTACK_CD, SELL_PCT, CATCH_HP, ORB_RANGE,
-  THROW_RANGE, RECALL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
+  THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
   FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
   RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME,
@@ -729,6 +729,12 @@ function recall(s, e, force = false) {
 export function atLodge(s, tm) {
   return s.ents.some((l) => l.kind === K_LODGE && (l.team === tm.team || l.team === NEUTRAL) && within(l, tm, tiles(SHOP_RANGE)));
 }
+/** Is tamer tm close enough to party member e to give it moves and orders? */
+export function inCommand(tm, e) { return tm.on && within(tm, e, tiles(COMMAND_RANGE)); }
+/** Is tamer tm at its own team's base Lodge (the healing centre)? */
+export function atBase(s, tm) {
+  return s.ents.some((l) => l.kind === K_LODGE && l.base && l.team === tm.team && within(l, tm, tiles(SHOP_RANGE)));
+}
 /** Why tm can't buy item i ('' if it can). */
 export function buyError(s, tm, i) {
   const I = ITEMS[i];
@@ -821,7 +827,7 @@ function tamerCommand(s, tm, c) {
       for (let i = 0; i < tm.party.length; i++) {
         if (!(c.mask & (1 << i))) continue;
         const e = member(i);
-        if (!e.on) continue;
+        if (!e.on || (c.mode !== ORD.FOLLOW && !inCommand(tm, e))) continue;
         if (c.mode === ORD.ATTACK && c.target) { const t = get(s, c.target); if (targetable(s, e, t)) e.order = { t: ORD.ATTACK, id: t.id }; }
         else if (c.mode === ORD.MOVE && c.x !== undefined) e.order = { t: ORD.MOVE, x: c.x, y: c.y };
         else e.order = null;
@@ -830,7 +836,7 @@ function tamerCommand(s, tm, c) {
       break;
     case C.CAST: {
       const e = member(c.member);
-      if (!e || !e.on || c.slot > 3 || c.slot >= movesKnown(e)) break;
+      if (!e || !e.on || c.slot > 3 || c.slot >= movesKnown(e) || !inCommand(tm, e)) break;
       if (e.queue.length >= 3) e.queue.shift();
       e.queue.push({ slot: c.slot, id: c.target || 0, x: c.x, y: c.y });
       break;
@@ -1101,6 +1107,7 @@ function stepLodge(s, l) {
   const r = tiles(SHOP_RANGE);
   for (const tm of s.tamers) {
     if (!tm.on || !(l.team === tm.team || l.team === NEUTRAL) || !within(l, tm, r)) continue;
+    if (l.base && within(l, tm, tiles(HEAL_RANGE))) healingMachine(s, l, tm);
     heal(tm, div(tm.maxhp, 15));
     for (const id of tm.party) {
       const e = get(s, id);
@@ -1113,6 +1120,27 @@ function stepLodge(s, l) {
     if (o.team === l.team || o.team < 0 || !isUnit(o) || !o.on || !within(o, l, tiles(9))) continue;
     hurt(s, null, o, imax(30, div(o.maxhp, 6)));
   }
+}
+
+/**
+ * The base Lodge's healing machine: a tamer who walks up to it has every
+ * critter in its orbs healed to full (fainted ones too).
+ */
+function healingMachine(s, l, tm) {
+  let n = 0, need = false;
+  for (const id of tm.party) {
+    const e = get(s, id);
+    if (e.on) continue;
+    n++;
+    if (e.hp < e.maxhp) need = true;
+  }
+  if (!need) return;
+  for (const id of tm.party) {
+    const e = get(s, id);
+    if (e.on) continue;
+    e.hp = e.maxhp; e.faintUntil = 0; e.burn = null; e.slowUntil = 0; e.stunUntil = 0; e.weakUntil = 0;
+  }
+  ev(s, { k: 'healed', owner: tm.id, lodge: l.id, n });
 }
 
 // --- world: waves, groves, gyms -------------------------------------------------------------------------

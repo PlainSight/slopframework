@@ -1,9 +1,10 @@
 import { Texture } from './gl.js';
 
 // 5x7 capitals-only bitmap font. Each glyph is 7 base-32 digits, one per row
-// (5 bits, MSB = leftmost pixel). Lowercase is drawn as uppercase.
-const CHARS = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'\"-+=*/\\()[]<>_#%&@$^|~`{}\u2190\u2192\u2191\u2193\u25b6\u25c0\u2665\u2605\u2198\u2199\u2197\u2196\u2022";
-const DATA = "0000000ehhvhhhuhhuhhuehgggheuhhhhhuvgguggvvggugggehgnhhfhhhvhhhe44444e72222ichikokihggggggvhrllhhhhhpljhhehhhhheuhhugggehhhliduhhukihfgge11uv444444hhhhhhehhhhha4hhhlllahha4ahhhha4444v1248gvehjlphe4c4444eeh1248vv2421he26aiv22vgu11he68guhhev124888ehhehheehhf12c00000cc0000c480cc0cc00cc0c484444404eh124044480000aaa0000000v000044v44000v0v0004lel4001248g00g8421024888428422248e88888ee22222e248g8428421248000000vaavavaaop248j3cik8lidehnlnge4fke5u44ah00004444444008l20084000003448443o44244o048v840042v2404el44400444le48cefec826eue620avve4044veah00g85370012kos007358g00sok21000eee00";
+// (5 bits, MSB = leftmost pixel). Lowercase is drawn as uppercase. Also
+// arrows, a few symbols, and · × — … ’ for ordinary UI text.
+const CHARS = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'\"-+=*/\\()[]<>_#%&@$^|~`{}\u2190\u2192\u2191\u2193\u25b6\u25c0\u2665\u2605\u2198\u2199\u2197\u2196\u2022\u00b7\u00d7\u2014\u2026\u2019";
+const DATA = "0000000ehhvhhhuhhuhhuehgggheuhhhhhuvgguggvvggugggehgnhhfhhhvhhhe44444e72222ichikokihggggggvhrllhhhhhpljhhehhhhheuhhugggehhhliduhhukihfgge11uv444444hhhhhhehhhhha4hhhlllahha4ahhhha4444v1248gvehjlphe4c4444eeh1248vv2421he26aiv22vgu11he68guhhev124888ehhehheehhf12c00000cc0000c480cc0cc00cc0c484444404eh124044480000aaa0000000v000044v44000v0v0004lel4001248g00g8421024888428422248e88888ee22222e248g8428421248000000vaavavaaop248j3cik8lidehnlnge4fke5u44ah00004444444008l20084000003448443o44244o048v840042v2404el44400444le48cefec826eue620avve4044veah00g85370012kos007358g00sok21000eee0000040000ha4ah0000v000000000l4480000";
 
 /** Font pixels: glyph cell advance, glyph height and line height. */
 export const PIXEL_ADVANCE = 6, PIXEL_GLYPH_H = 7, PIXEL_LINE = 8;

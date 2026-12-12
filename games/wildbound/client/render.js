@@ -235,6 +235,7 @@ export class Scene {
     this.anim = new Map();   // ent id -> {flip, walk, moving, born, hitAt}
     this.ghosts = [];        // fading sprites: knocked out, recalled
     this.fx = [];
+    this.healFx = new Map(); // base Lodge id -> {t0, n}: the healing machine's animation
     this.texts = [];         // floating numbers and words
     this.fxTime = 0;
   }
@@ -297,6 +298,7 @@ export class Scene {
           break;
         }
         case 'throwOrb': { const t = s.byId.get(e.tgt); if (t) this.throwPose(s, e.owner, t.x, t.y, now); break; }
+        case 'healed': this.healFx.set(e.lodge, { t0: now, n: e.n }); break;
         case 'caught': this.burst(e.x / T, 0.5, e.y / T, 30, [1, 0.95, 0.5], 0.08, 2.5); break;
         case 'escape': { const t = s.byId.get(e.id); if (t) this.burst(t.x / T, 0.4, t.y / T, 16, [1, 1, 1], 0.06, 3); break; }
         case 'tower': { const t = s.byId.get(e.id); if (t) this.burst(t.x / T, 1.5, t.y / T, 50, [0.8, 0.75, 0.7], 0.2, 5); break; }
@@ -586,6 +588,8 @@ export class Scene {
         P('pyr', x, z, now * 0.5, 0, 2.6 + bob, 0, 1.1, 1.4, 1.1, tc, 0.6);
         P('pyr', x, z, now * 0.5, 0, 1.65 + bob, 0, 1.1, -0.9, 1.1, tc, 0.6);
         P('ball', x, z, 0, 0, 2.3 + bob, 0, 2.2, 2.2, 2.2, tc.map((v) => v * 0.2), 0, this.glow);
+      } else if (e.kind === K_LODGE && e.base) {
+        this.drawHealingCentre(P, e, x, z, yaw, tc, now);
       } else if (e.kind === K_LODGE) {
         // A log lodge with a lantern sign; waystations are smaller, with a slate roof.
         const k = e.base ? 0.78 : 0.68, roof = e.base ? tc.map((v) => v * 0.75) : [0.42, 0.5, 0.6];
@@ -630,6 +634,68 @@ export class Scene {
       }
     }
     void fog;
+  }
+
+  /**
+   * The base Lodge as a healing centre: brick walls under a mint band of
+   * windows, a flat roof tiled in a diamond lattice, an orange door and a
+   * red-cross sign, with the healing machine standing outside. When it heals
+   * a party, orbs drop into its tray one at a time and then flash together.
+   */
+  drawHealingCentre(P, e, x, z, yaw, tc, now) {
+    const W = 2.8, D = 2.0, f = -D / 2;
+    const brick = [0.86, 0.62, 0.38], mortar = [0.96, 0.86, 0.66], mint = [0.72, 0.92, 0.8], rim = [0.74, 0.86, 0.8];
+    const grey = [0.4, 0.42, 0.46], tile = [0.6, 0.62, 0.67], glass = [0.18, 0.24, 0.3], orange = [0.96, 0.58, 0.16];
+    P('box', x, z, yaw, 0, 0.06, 0, W + 0.3, 0.12, D + 0.3, [0.45, 0.43, 0.4]);
+    // Brick lower storey with mortar courses on the front.
+    P('box', x, z, yaw, 0, 0.12 + 0.43, 0, W, 0.86, D, brick);
+    for (let i = 1; i <= 3; i++) P('box', x, z, yaw, 0, 0.12 + i * 0.215, f - 0.01, W, 0.035, 0.03, mortar);
+    // Mint band with a row of windows.
+    P('box', x, z, yaw, 0, 0.98 + 0.25, 0, W, 0.5, D, mint);
+    for (let i = 0; i < 5; i++) {
+      P('box', x, z, yaw, -1.1 + i * 0.55, 1.23, f - 0.02, 0.38, 0.3, 0.04, glass, 0.15);
+      P('box', x, z, yaw, -1.1 + i * 0.55, 1.07, f - 0.04, 0.44, 0.04, 0.06, rim);
+    }
+    // Flat roof: a pale rim around grey tiles laid as diamonds (the gaps read as a crosshatch).
+    P('box', x, z, yaw, 0, 1.56, 0, W + 0.2, 0.16, D + 0.2, rim);
+    P('box', x, z, yaw, 0, 1.65, 0, W - 0.1, 0.04, D - 0.1, grey);
+    for (let gx = -1.2; gx <= 1.21; gx += 0.4) for (let gz = -0.8; gz <= 0.81; gz += 0.4) {
+      const c = Math.cos(yaw), si = Math.sin(yaw);
+      const wx = x + gx * c + gz * si, wz = z - gx * si + gz * c;
+      this.solid.push('box', wx, this.H.at(x, z) + 1.685, wz, 0.25, 0.035, 0.25, tile[0], tile[1], tile[2], 1, 0, yaw + Math.PI / 4, 0, 0);
+    }
+    // Orange door with a glass pane, and a red-cross sign beside it.
+    P('box', x, z, yaw, -0.45, 0.12 + 0.42, f - 0.03, 0.62, 0.84, 0.05, orange);
+    P('box', x, z, yaw, -0.45, 0.12 + 0.38, f - 0.05, 0.46, 0.7, 0.04, [0.99, 0.76, 0.38]);
+    P('box', x, z, yaw, -0.45, 0.12 + 0.56, f - 0.07, 0.24, 0.16, 0.03, [0.6, 0.8, 0.86], 0.2);
+    P('box', x, z, yaw, 0.55, 0.62, f - 0.03, 0.72, 0.32, 0.04, [0.97, 0.97, 0.95]);
+    P('box', x, z, yaw, 0.55, 0.62, f - 0.06, 0.22, 0.07, 0.03, [0.9, 0.18, 0.2], 0.3);
+    P('box', x, z, yaw, 0.55, 0.62, f - 0.06, 0.07, 0.22, 0.03, [0.9, 0.18, 0.2], 0.3);
+    // Team pennant on the roof.
+    P('box', x, z, yaw, 1.25, 2.05, 0.75, 0.05, 0.8, 0.05, [0.55, 0.38, 0.22]);
+    P('box', x, z, yaw, 1.5, 2.3 + Math.sin(now * 3 + e.id) * 0.03, 0.75, 0.45, 0.28, 0.03, tc, 0.2);
+    // The healing machine, outside on the right (screen) side, by the door.
+    const mx = -2.15, mz = -0.55, body = [0.86, 0.87, 0.9], trim = [0.62, 0.64, 0.7];
+    const fx = this.healFx.get(e.id), t = fx ? now - fx.t0 : 99, n = fx ? Math.min(6, fx.n) : 0;
+    const settle = 0.22 * n + 0.25, active = t < settle + 1.4;
+    P('box', x, z, yaw, mx, 0.3, mz, 0.8, 0.6, 0.55, body);
+    P('box', x, z, yaw, mx, 0.62, mz, 0.66, 0.05, 0.42, [0.26, 0.28, 0.32]);
+    P('box', x, z, yaw, mx, 0.32, mz - 0.285, 0.2, 0.06, 0.02, [0.9, 0.18, 0.2], 0.3);
+    P('box', x, z, yaw, mx, 0.32, mz - 0.285, 0.06, 0.2, 0.02, [0.9, 0.18, 0.2], 0.3);
+    P('box', x, z, yaw, mx, 0.92, mz + 0.27, 0.8, 0.6, 0.12, trim);
+    const flash = active && t > settle ? 0.5 + 0.5 * Math.sin((t - settle) * 18) : 0;
+    P('box', x, z, yaw, mx, 0.95, mz + 0.2, 0.56, 0.34, 0.03, [0.2 + flash * 0.4, 0.45 + flash * 0.4, 0.32 + flash * 0.3], 0.35 + flash * 0.6);
+    for (let i = 0; i < 6; i++) {
+      const sx = mx + (i % 3 - 1) * 0.2, sz = mz + (i < 3 ? -0.09 : 0.09);
+      P('cyl', x, z, yaw, sx, 0.64, sz, 0.13, 0.02, 0.13, [0.12, 0.13, 0.16]);
+      if (!active || i >= n || t < 0.22 * i) continue;
+      const drop = Math.max(0, 0.12 - (t - 0.22 * i)) * 3;
+      const em = flash > 0 ? 0.3 + flash * 0.7 : 0.1;
+      P('ball', x, z, yaw, sx, 0.71 + drop, sz, 0.15, 0.15, 0.15, [0.92, 0.26, 0.26], em);
+      P('ball', x, z, yaw, sx, 0.71 + drop, sz, 0.16, 0.035, 0.16, [0.97, 0.97, 0.95], em);
+      if (flash > 0) P('ball', x, z, yaw, sx, 0.71, sz, 0.4, 0.4, 0.4, [0.35 * flash, 0.3 * flash, 0.22 * flash], 0, this.glow);
+    }
+    if (fx && !active) this.healFx.delete(e.id);
   }
 
   drawProjectiles(s, alpha, now) {

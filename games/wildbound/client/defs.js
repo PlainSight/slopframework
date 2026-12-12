@@ -237,6 +237,8 @@ export const CATCH_HP = 40;      // wild critters below this health % can be cau
 export const ORB_RANGE = 7;      // tiles from the tamer
 export const THROW_RANGE = 7;    // sending a critter out
 export const RECALL_RANGE = 14;
+export const COMMAND_RANGE = 10; // a tamer gives moves and orders to critters this close
+export const HEAL_RANGE = 4;     // walking this close to the base Lodge's healing machine heals the party in its orbs
 export const LEASH = 11;         // critters drift back to a tamer this far away
 export const SHOP_RANGE = 6;     // from a Lodge
 

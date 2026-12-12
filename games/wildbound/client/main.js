@@ -5,29 +5,26 @@
 // and storage, captures, minimap and scoreboard.
 import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture, ChipMusic,
-  createTheme, defaultTheme,
+  createTheme, pixelTheme,
 } from '../lib/slop/index.js';
 import {
   wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, NEUTRAL,
-  movesKnown, moveError, moveOf, hostile, isProtected, atLodge, buyError, catchError, catchChance, placings,
+  movesKnown, moveError, moveOf, hostile, isProtected, atLodge, atBase, inCommand, buyError, catchError, catchChance, placings,
 } from './sim.js';
 import { encode, ORD } from './cmd.js';
 import {
   T, MAP, TICK_RATE, TICKS_PER_TURN, TEAM_COLORS, TEAM_NAMES, ELEMENTS, RARITY, SPECIES, ITEMS, GYMS, STARTERS,
-  DIFFICULTY, MOVE_LEVELS, MAX_LEVEL, MOVES, xpToNext, matchup, moveTarget, MV, PARTY, CATCH_HP, RIVALS, LOOKS,
+  DIFFICULTY, MOVE_LEVELS, MAX_LEVEL, MOVES, xpToNext, matchup, moveTarget, MV, PARTY, CATCH_HP, RIVALS, LOOKS, THROW_RANGE, ORB_RANGE,
 } from './defs.js';
 import { TEMPLATE_NAMES, PALETTE_COLORS } from './art.js';
 import { SONGS } from './music.js';
 import { buildMap, C_LANE, C_RIVER, C_BASE, C_TALL, C_CLEARING, B_TREE, B_BUILDING } from './map.js';
 import { View, Fog, Scene, EL_RGB, spriteHeight } from './render.js';
 
-const theme = createTheme(defaultTheme, {
-  font: '"Trebuchet MS", "Segoe UI", system-ui, sans-serif',
-  radius: 8,
-  colors: {
-    panel: '#14213af0', panelBorder: '#7fc8ff66', primary: '#2f7fd0', primaryHover: '#3f95ea', accent: '#ffd23f',
-    focus: '#ffd23f', button: '#22324e', buttonHover: '#2e4266', selection: '#7fc8ff33', title: '#f4f0d8',
-  },
+// The chunky pixel theme from the library (as in Brawlbit), at 2× font pixels.
+const theme = createTheme(pixelTheme, {
+  fontSize: 16, titleSize: 24, padding: 14, gap: 8, rowHeight: 34, bevel: 2,
+  colors: { overlay: '#0b0914aa' },
 });
 const app = await createApp({ clearColor: [0.06, 0.1, 0.08], theme });
 const { ui, input, audio, gl, r3d } = app;
@@ -106,6 +103,17 @@ const sfx = {
   win: () => [0, 4, 7, 12, 16, 19, 24].forEach((st, i) => audio.tone({ freq: 523 * 2 ** (st / 12), duration: 0.16, delay: i * 0.1, volume: 0.09, type: 'square' })),
   lose: () => [7, 5, 3, 0].forEach((st, i) => audio.tone({ freq: 330 * 2 ** (st / 12), duration: 0.3, delay: i * 0.2, volume: 0.08, type: 'triangle' })),
   tower: () => audio.tone({ freq: 110, duration: 0.5, volume: 0.1, type: 'sawtooth', slide: 0.5 }),
+  /** The healing machine: a click per orb dropping into the tray, then a bell chime (ding, ding, ding-a-ling, ding). */
+  heal: (n) => {
+    const k = Math.min(6, n);
+    for (let i = 0; i < k; i++) audio.tone({ freq: 1200, duration: 0.03, delay: 0.22 * i, volume: 0.04, type: 'square' });
+    const t0 = 0.22 * k + 0.25, bell = (st, at, dur) => {
+      const f = 988 * 2 ** (st / 12);
+      audio.tone({ freq: f, duration: dur, delay: t0 + at, volume: 0.07, type: 'triangle' });
+      audio.tone({ freq: f * 2, duration: dur * 0.6, delay: t0 + at, volume: 0.02, type: 'sine' });
+    };
+    bell(0, 0, 0.18); bell(0, 0.22, 0.18); bell(-4, 0.44, 0.09); bell(0, 0.53, 0.09); bell(5, 0.66, 0.5);
+  },
 };
 
 // --- game setup ----------------------------------------------------------------------------------------
@@ -117,8 +125,8 @@ function newGame(kind, sess, slot, names) {
     kind, sess, slot, names, team: 0, tamer: P ? P.tamer : 0,
     view: new View(), fog: new Fog(),
     sel: [0],                 // selected party members (indices); the first is "primary"
-    hover: 0, inspect: 0, aim: null,
-    msgs: [], markers: [], shop: false, menu: false, lock: false, pan: null,
+    hover: 0, aim: null, cmd: -1, // cmd: the party card whose command menu is open
+    msgs: [], markers: [], shopHidden: false, menu: false, lock: false, pan: null,
     ended: false, reported: false, result: null, seenOver: false, fogAt: -1, minimap: null,
     follow: 0, director: slot < 0, catching: new Map(),
   };
@@ -225,6 +233,7 @@ function onTick(g) {
       case 'escape': g.catching.delete(ev.id); if (mine(ev.owner)) { sfx.escape(); pushMsg('Oh no! It broke free!', '#ffb06a'); } break;
       case 'out': if (mine(ev.owner)) sfx.out(); break;
       case 'recall': if (mine(ev.owner)) sfx.recall(); break;
+      case 'healed': if (mine(ev.owner)) { sfx.heal(ev.n); pushMsg('Your critters are fully healed!', '#a8ffb8'); } break;
       case 'buy': if (mine(ev.owner)) sfx.buy(); break;
       case 'faint': if (mine(ev.owner)) { sfx.faint(); const c = s.byId.get(ev.id); pushMsg(`${c ? critName(c) : 'Your critter'} fainted!`, '#ff8a8a'); } break;
       case 'wake': if (mine(ev.owner)) { const c = s.byId.get(ev.id); pushMsg(`${c ? critName(c) : 'Your critter'} is ready again.`, '#a8ffb8'); } break;
@@ -329,22 +338,24 @@ function gameInput(g, dt, hud) {
     if (input.isDown('Space') || g.lock) centerOnMe(g);
   }
   v.clamp();
-  if (input.pressed('KeyB')) g.shop = !g.shop;
+  if (input.pressed('KeyB')) g.shopHidden = !g.shopHidden;
   if (input.pressed('Escape')) {
     if (g.aim) g.aim = null;
-    else if (g.shop) g.shop = false;
+    else if (g.cmd >= 0) g.cmd = -1;
     else g.menu = !g.menu;
   }
   if (input.pressed('F10')) g.menu = !g.menu;
   const overHud = hud.hit(p.x, p.y);
   g.hover = overHud ? 0 : (pick(g, p.x, p.y)?.id ?? 0);
-  if (!me) {
-    if (input.pressed('Mouse0') && !overHud) g.inspect = g.hover;
-    return;
-  }
+  if (!me) return;
 
   // Party selection: 1-3 select, Shift adds, ` selects everyone.
-  for (let i = 0; i < PARTY; i++) if (input.pressed(`Digit${i + 1}`) && i < me.party.length) selectMember(g, i, shift);
+  for (let i = 0; i < PARTY; i++) {
+    if (!input.pressed(`Digit${i + 1}`)) continue;
+    if (i >= me.party.length) startCatch(g, me);
+    else if (shift) selectMember(g, i, true);
+    else clickMember(g, me, i);
+  }
   if (input.pressed('Backquote')) g.sel = me.party.map((_, i) => i);
   // Moves of the primary critter, queued (up to three).
   for (let i = 0; i < 4; i++) if (input.pressed(MOVE_KEYS[i])) beginMove(g, me, i, p.x, p.y);
@@ -363,15 +374,18 @@ function gameInput(g, dt, hud) {
   if (input.pressed('Mouse0')) {
     if (g.aim) { finishAim(g, me, p.x, p.y, wx, wy); return; }
     const t = pick(g, p.x, p.y);
-    if (t && t.kind === K_CRIT && t.owner === me.id) selectMember(g, me.party.indexOf(t.id), shift);
-    else g.inspect = t ? t.id : 0;
+    if (t && t.kind === K_CRIT && t.owner === me.id) {
+      const i = me.party.indexOf(t.id);
+      if (shift) selectMember(g, i, true); else clickMember(g, me, i);
+    } else g.cmd = -1;
   }
   if (input.pressed('Mouse2')) {
     if (g.aim) { g.aim = null; return; }
     const t = pick(g, p.x, p.y, attackable(s, me));
     if (t) {
       const out = g.sel.filter((i) => s.byId.get(me.party[i])?.on);
-      if (!out.length) { fail('Send a critter out first (F)'); return; }
+      if (!out.length) { fail('Send a critter out first'); return; }
+      if (!out.some((i) => near(me, s.byId.get(me.party[i])))) { fail('Your critters are too far away to hear you'); return; }
       send(g, encode.order(selMask(g), ORD.ATTACK, t.id));
       g.markers.push({ x: t.x, y: t.y, t: app.time, c: [1, 0.3, 0.3] });
     } else {
@@ -401,7 +415,7 @@ function toggleOut(g, me, members) {
   members.forEach((i, k) => {
     const c = s.byId.get(me.party[i]);
     if (!c) return;
-    if (c.on) { send(g, encode.recall(i)); return; }
+    if (c.on) { if (near(me, c)) send(g, encode.recall(i)); else fail(`${critName(c)} is too far away to recall`); return; }
     if (c.hp <= 0) { fail(`${critName(c)} has fainted — use a Revive or wait.`); return; }
     if (!me.on) { fail('You are down'); return; }
     const off = (k - (members.length - 1) / 2) * 1.2;
@@ -413,7 +427,8 @@ function beginMove(g, me, slot, px, py) {
   const s = g.sess.state, c = primary(g);
   if (!c) return;
   if (slot >= movesKnown(c)) { fail(`${critName(c)} learns this move at level ${MOVE_LEVELS[slot]}`); return; }
-  if (!c.on) { fail(`${critName(c)} is in its orb — press F to send it out`); return; }
+  if (!c.on) { fail(`${critName(c)} is in its orb — click its card to send it out`); return; }
+  if (!near(me, c)) { fail(`${critName(c)} is too far away to hear you`); return; }
   const mv = moveOf(c, slot), need = moveTarget(mv);
   if (need === 'none') { send(g, encode.cast(g.sel[0], slot)); return; }
   const t = pick(g, px, py, attackable(s, c));
@@ -450,8 +465,17 @@ function finishAim(g, me, px, py, wx, wy) {
   g.aim = null;
   if (aim.kind === 'orb') {
     const t = pick(g, px, py, (e) => e.kind === K_CRIT && e.role === R_WILD);
-    if (!t) { fail('Throw it at a wild critter'); g.aim = aim; return; }
+    if (!t) {
+      const other = pick(g, px, py, (e) => e.kind === K_CRIT);
+      fail(other ? (other.role === R_GYM ? 'Gym critters can’t be caught' : 'That critter belongs to a trainer — only wild critters can be caught') : 'Click a wild critter');
+      g.aim = aim;
+      return;
+    }
     throwOrb(g, me, aim.bag, t);
+    return;
+  }
+  if (aim.kind === 'send') {
+    send(g, encode.throwOut(aim.member, wx, wy));
     return;
   }
   if (aim.kind === 'order') {
@@ -499,10 +523,24 @@ function spectatorCamera(g, dt) {
   v.x += (tx - v.x) * k; v.z += (tz - v.z) * k;
 }
 
-// --- HUD helpers ---------------------------------------------------------------------------------------
+// --- HUD (pixel style) -----------------------------------------------------------------------------------
+// The in-game interface is deliberately small: three party cards at the
+// bottom centre (orb shut = in its orb, orb open = out), a command menu that
+// pops up over a card when its critter is close enough to hear you, a little
+// bag beside them, and things that only appear when they matter: the shop
+// beside a Lodge, storage at the healing centre, a tooltip over whatever the
+// cursor is on. Everything is drawn with the library's pixel font (8 = 1×)
+// and bevelled boxes (ui.bevel) in the pixel theme's colours.
 
 const fmtTime = (ticks) => { const sec = Math.floor(ticks / TICK_RATE); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
 const KEYS = ['Q', 'W', 'E', 'R'];
+const PC = pixelTheme.colors;
+const PAL = {
+  panel: PC.panel, raised: PC.button, hover: PC.buttonHover, sunk: '#1b1630', ink: PC.outline, text: PC.text, dim: PC.dim,
+  gold: PC.title, good: PC.success, bad: PC.danger, accent: PC.accent, hot: PC.primary,
+};
+/** Pixel font sizes: 8 = 1×, 16 = 2×. */
+const S1 = 8, S2 = 16;
 
 /** Draw an atlas sprite into a box at an integer scale where possible. */
 function sprite(b, name, x, y, w, h, o = {}) {
@@ -515,27 +553,58 @@ function sprite(b, name, x, y, w, h, o = {}) {
     sx: f.u0 * atlasTex.width, sy: f.v0 * atlasTex.height, sw: f.w, sh: f.h, flipX: o.flip, color: o.color,
   });
 }
-function elChip(b, el, x, y, small = false) {
-  const E = ELEMENTS[el], w = small ? 40 : 50, h = small ? 14 : 16;
-  b.rect(x, y, w, h, E.color, h / 2);
-  b.text(E.name.toUpperCase(), x + w / 2, y + (small ? 1 : 2), { size: small ? 9 : 10, weight: 900, align: 'center', color: '#1a1a24' });
+/** Mix a #rrggbb colour towards white (t > 0) or black (t < 0). */
+function shade(hex, t) {
+  const n = parseInt(hex.slice(1, 7), 16), to = t > 0 ? 255 : 0, k = Math.abs(t);
+  const c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (to - v) * k));
+  return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+const bevels = new Map();
+/** A bevelled box in the pixel style (the same look as ui.bevel, drawn into the game batch). */
+function box(x, y, w, h, base = PAL.panel, inset = false) {
+  const b = app.batch, u = 2;
+  x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h);
+  let c = bevels.get(base);
+  if (!c) { c = { hi: shade(base, 0.22), lo: shade(base, -0.4) }; bevels.set(base, c); }
+  b.rect(x, y, w, h, PAL.ink);
+  b.rect(x + u, y + u, w - u * 2, h - u * 2, base);
+  b.rect(x + u, y + u, w - u * 2, u, inset ? c.lo : c.hi);
+  b.rect(x + u, y + u, u, h - u * 2, inset ? c.lo : c.hi);
+  b.rect(x + u, y + h - u * 2, w - u * 2, u, inset ? c.hi : c.lo);
+  b.rect(x + w - u * 2, y + u, u, h - u * 2, inset ? c.hi : c.lo);
+}
+/** A flat bar with a dark outline. */
+function bar(b, x, y, w, h, f, col) {
+  b.rect(x, y, w, h, PAL.ink);
+  b.rect(x + 1, y + 1, w - 2, h - 2, PAL.sunk);
+  if (f > 0) b.rect(x + 1, y + 1, Math.max(1, Math.round((w - 2) * Math.min(1, f))), h - 2, col);
+}
+const hpCol = (f) => (f > 0.5 ? '#5cdb5c' : f > 0.2 ? '#f2c84a' : '#ff4d4d');
+/** Text with a 1-pixel drop shadow, for text over the 3D view. */
+function shadowText(b, t, x, y, o) {
+  const u = o.size >= S2 ? 2 : 1;
+  b.text(t, x + u, y + u, { ...o, color: '#000000aa' });
+  b.text(t, x, y, o);
+}
+const textW = (t, size) => app.batch.measureText(t, { size, font: 'pixel' }).width;
+/** A small element tag. */
+function elChip(b, el, x, y) {
+  const E = ELEMENTS[el], t = E.name.toUpperCase(), w = textW(t, S1) + 6;
+  b.rect(x, y, w, 11, PAL.ink);
+  b.rect(x + 1, y + 1, w - 2, 9, E.color);
+  b.text(t, x + 3, y + 2, { size: S1, color: '#14101f' });
   return w;
 }
-function bar(b, x, y, w, h, f, col, bg = '#00000099') {
-  b.rect(x, y, w, h, bg, h / 2);
-  if (f > 0) b.rect(x, y, Math.max(h, w * Math.min(1, f)), h, col, h / 2);
-}
-const hpCol = (f) => (f > 0.5 ? '#4fd35f' : f > 0.2 ? '#f2c84a' : '#e84f4f');
-function tooltip(b, title, lines, x, bottom, w) {
-  const h = 30 + lines.length * 18, y = bottom - h;
-  b.rect(x, y, w, h, '#0e1830f4', 6);
-  b.rectOutline(x, y, w, h, '#7fc8ff66', 1, 6);
-  b.text(title, x + 10, y + 7, { size: 14, weight: 800, color: '#f4f0d8' });
-  lines.forEach((l, i) => b.text(l, x + 10, y + 28 + i * 18, { size: 12, color: l.startsWith('!') ? '#ffb06a' : '#c8d4e8', maxWidth: w - 20 }));
+/** Pixel tooltip: a title and lines, kept on screen. */
+function tooltip(b, title, lines, x, bottom) {
+  const w = Math.max(textW(title, S2), ...lines.map((l) => textW(l.replace(/^!/, ''), S1))) + 20;
+  const h = 30 + lines.length * 12, X = Math.max(4, Math.min(app.width - w - 4, x)), Y = Math.max(4, bottom - h);
+  box(X, Y, w, h, PAL.sunk);
+  b.text(title, X + 10, Y + 8, { size: S2, color: PAL.gold });
+  lines.forEach((l, i) => b.text(l.replace(/^!/, ''), X + 10, Y + 28 + i * 12, { size: S1, color: l.startsWith('!') ? '#ffb06a' : PAL.text }));
 }
 /** Matchup words for an element against a defender element. */
 function effWord(a, d) { const m = matchup(a, d); return m > 100 ? 'super effective' : m < 100 ? 'not very effective' : ''; }
-
 function moveLines(mv) {
   const out = [`${ELEMENTS[mv.el].name} · ${mv.kind}${mv.pow ? ` · power ${mv.pow}` : ''} · ${mv.cd}s`];
   const fx = [];
@@ -548,316 +617,378 @@ function moveLines(mv) {
   return out;
 }
 
-// --- HUD ---------------------------------------------------------------------------------------------
+// Orb icons, 12×12 pixels: shut (in its orb), open (out), fainted, empty slot.
+const ORB_SHUT = [
+  '....kkkk....', '..kkrrrrkk..', '.krrrrrrhrk.', '.krrrrrrrrk.', 'krrrrrrrrrrk', 'kkkkkwwkkkkk',
+  'kwwwkwwkwwwk', 'kwwwwkkwwwwk', '.kwwwwwwwwk.', '.kwwwwwwwwk.', '..kkwwwwkk..', '....kkkk....',
+];
+const ORB_OPEN = [
+  '.kkkkkkk....', 'krrrrrrhk...', 'krrrrrrrrk..', 'kkkkkkkkkk..', '...yy.y.y...', '..y.yyy.y...',
+  'kkkkkwwkkkkk', 'kwwwkwwkwwwk', 'kwwwwkkwwwwk', '.kwwwwwwwwk.', '..kkwwwwkk..', '....kkkk....',
+];
+const ORB_PAL = { k: '#08060f', r: '#e8473f', h: '#ffb0a0', w: '#f4f0e6', y: '#fff3a0' };
+const ORB_DIM = { k: '#08060f', r: '#6b5a6e', h: '#8a7a8e', w: '#9c95bd', y: '#fff3a0' };
+const ORB_EMPTY = { k: '#4a4060', r: '#29224a', h: '#29224a', w: '#29224a', y: '#29224a' };
+function pix(b, rows, x, y, s, pal) {
+  x = Math.round(x); y = Math.round(y);
+  rows.forEach((row, j) => { for (let i = 0; i < row.length; i++) { const c = row[i]; if (c !== '.') b.rect(x + i * s, y + j * s, s, s, pal[c]); } });
+}
+/** A gold coin, 8×8 pixels at scale s. */
+function coin(b, x, y, s) {
+  pix(b, ['..kkkk..', '.kggggk.', 'kgghgggk', 'kghggggk', 'kggggggk', 'kggggggk', '.kggggk.', '..kkkk..'], x, y, s, { k: '#5a3a08', g: '#ffd166', h: '#fff3c0' });
+}
+
+/** Is party member c close enough to take commands? */
+const near = (me, c) => !!(me && c && c.on && inCommand(me, c));
 
 function drawHUD(g, width, height) {
   const b = app.batch, s = g.sess.state, p = input.pointer, me = tamerOf(g);
   const rects = [];
   const hit = (x, y, w, h) => { rects.push({ x, y, w, h }); return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; };
-  // Top bar: time, team scores and badges.
-  const tw = 520, tx = width / 2 - tw / 2;
-  b.rect(tx, 0, tw, 50, '#0e1830dd', 8);
-  hit(tx, 0, tw, 50);
-  b.text(fmtTime(s.tick), width / 2, 6, { size: 17, weight: 800, align: 'center', color: '#f4f0d8' });
-  b.text(`${DIFFICULTY[s.diff].name}`, width / 2, 28, { size: 11, align: 'center', color: '#8fa0c0' });
-  for (const t of [0, 1]) {
-    const T0 = s.teams[t], dir = t === 0 ? -1 : 1, cx = width / 2 + dir * 70;
-    const towers = s.ents.filter((e) => e.kind === K_ACADEMY && e.team === t && e.alive).length;
-    b.text(TEAM_NAMES[t], cx, 5, { size: 13, weight: 800, align: t === 0 ? 'right' : 'left', color: TEAM_COLORS[t] });
-    b.text(`${T0.kos} KO · ${towers}/4 academies · ${T0.catches} caught`, cx, 24, { size: 11, align: t === 0 ? 'right' : 'left', color: '#c8d4e8' });
-    for (let i = 0; i < 4; i++) {
-      const bx = t === 0 ? tx + 8 + i * 22 : tx + tw - 26 - (3 - i) * 22;
-      const got = T0.badges[i];
-      b.rect(bx - 1, 13, 20, 20, '#00000066', 4);
-      sprite(b, 'b' + i, bx + 1, 15, 16, 16, { color: got ? '#ffffff' : '#ffffff26' });
-      if (hit(bx - 1, 13, 20, 20)) tooltip(b, `${GYMS[i].badge}${got ? '' : ' (not won)'}`, [GYMS[i].name, GYMS[i].tip], Math.min(width - 270, bx), 120, 260);
-    }
-  }
-  // Minimap.
-  const mm = Math.min(200, Math.round(height * 0.26)), mx = 10, my = height - mm - 10;
+  drawTopBar(g, b, width, hit);
+  // Minimap, bottom left.
+  const mm = Math.min(168, Math.round(height * 0.22)), mx = 12, my = height - mm - 12;
   drawMinimap(g, b, mx, my, mm);
-  if (hit(mx, my, mm, mm)) {
+  if (hit(mx - 4, my - 4, mm + 8, mm + 8)) {
     const wx = ((p.x - mx) / mm) * MAP, wy = ((p.y - my) / mm) * MAP;
     if (input.isDown('Mouse0') && !g.aim) { g.view.x = wx; g.view.z = wy; if (g.slot < 0) { g.follow = 0; g.director = false; } }
     if (input.pressed('Mouse2') && me) send(g, encode.move(wx * T, wy * T));
   }
   if (me) {
-    drawParty(g, b, me, width, height, hit);
-    drawBag(g, b, me, width, height, hit);
-    if (g.shop) drawShop(g, b, me, width, hit);
-    if (atLodge(s, me) && me.storage.length) drawStorage(g, b, me, width, height, hit);
+    const party0 = drawParty(g, b, me, width, height, hit);
+    drawBag(g, b, me, party0, height, hit);
+    if (me.on && atLodge(s, me) && !g.shopHidden) drawShop(g, b, me, width, height, hit);
     if (!me.on) {
-      const left = Math.ceil((me.respawnAt - s.tick) / TICK_RATE);
-      b.rect(width / 2 - 170, 96, 340, 40, '#2a0e14dd', 8);
-      b.text(`Knocked down — back in ${left}s`, width / 2, 106, { size: 17, weight: 800, align: 'center', color: '#ff9a9a' });
-    } else if (atLodge(s, me) && !g.shop) {
-      b.rect(width / 2 - 150, 58, 300, 26, '#0e1830dd', 6);
-      b.text('At a Lodge: B to shop · critters rest here', width / 2, 63, { size: 13, weight: 700, align: 'center', color: '#a8ffb8' });
+      const left = Math.ceil((me.respawnAt - s.tick) / TICK_RATE), t = `KNOCKED DOWN — BACK IN ${left}S`, w = textW(t, S2) + 32;
+      box(width / 2 - w / 2, 56, w, 34, '#4a1424');
+      b.text(t, width / 2, 65, { size: S2, align: 'center', color: '#ffb0b0' });
     }
   }
   if (g.slot < 0) drawSpectatorBar(g, b, hit);
-  drawInspect(g, b, width, height, mx + mm + 12, hit);
-  // Messages.
+  // Messages under the top bar.
   g.msgs = g.msgs.filter((m) => app.time - m.t < 6);
-  g.msgs.forEach((m, i) => b.text(m.text, width / 2, 92 + i * 22 + (me && !me.on ? 50 : 0), { size: 16, weight: 800, align: 'center', color: m.color }));
+  let my2 = me && !me.on ? 100 : 60;
+  for (const m of g.msgs) {
+    const size = textW(m.text, S2) < width - 120 ? S2 : S1;
+    shadowText(b, m.text, width / 2, my2, { size, align: 'center', color: m.color });
+    my2 += size + 6;
+  }
+  const overHud = (x, y) => rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+  if (!overHud(p.x, p.y) && !g.aim) drawHoverTip(g, b);
   if (input.isDown('Tab')) drawScoreboard(g, b, width, height);
-  return { hit: (x, y) => rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) };
+  return { hit: overHud };
 }
 
+function drawTopBar(g, b, width, hit) {
+  const s = g.sess.state, tw = 420, tx = Math.round(width / 2 - tw / 2), th = 44;
+  box(tx, -3, tw, th + 3);
+  hit(tx, 0, tw, th);
+  b.text(fmtTime(s.tick), width / 2, 7, { size: S2, align: 'center', color: PAL.gold });
+  b.text(DIFFICULTY[s.diff].name.toUpperCase(), width / 2, 27, { size: S1, align: 'center', color: PAL.dim });
+  for (const t of [0, 1]) {
+    const T0 = s.teams[t], left = t === 0;
+    const acad = s.ents.filter((e) => e.kind === K_ACADEMY && e.team === t && e.alive).length;
+    const ex = left ? tx + 12 : tx + tw - 12;
+    b.text(TEAM_NAMES[t].toUpperCase(), ex, 7, { size: S1, align: left ? 'left' : 'right', color: TEAM_COLORS[t] });
+    b.text(`${T0.kos} KO · ${acad}/4 ACAD`, ex, 27, { size: S1, align: left ? 'left' : 'right', color: PAL.text });
+    for (let i = 0; i < 4; i++) {
+      const bx = left ? tx + 96 + i * 16 : tx + tw - 110 - (3 - i) * 16, got = T0.badges[i];
+      sprite(b, 'b' + i, bx, 5, 14, 14, { color: got ? '#ffffff' : '#ffffff2a' });
+      if (hit(bx, 5, 14, 14)) tooltip(b, `${GYMS[i].badge}${got ? '' : ' (not won)'}`, [GYMS[i].name, GYMS[i].tip], bx - 40, 140);
+    }
+  }
+}
+
+/** The three party cards; returns their right edge (the bag sits beside them). */
 function drawParty(g, b, me, width, height, hit) {
-  const s = g.sess.state, p = input.pointer, members = party(s, me);
-  const cw = 188, ch = 92, gap = 8, n = PARTY, totalW = n * cw + (n - 1) * gap;
-  const x0 = Math.max(220, width / 2 - totalW / 2 - 90), y0 = height - ch - 10;
+  const s = g.sess.state, members = party(s, me);
+  const cw = 184, ch = 64, gap = 8, totalW = PARTY * cw + (PARTY - 1) * gap;
+  const x0 = Math.round(Math.max(196, width / 2 - totalW / 2)), y0 = height - ch - 12;
   g.sel = g.sel.filter((i) => i < members.length);
   if (!g.sel.length) g.sel = [0];
+  if (g.cmd >= 0 && !near(me, members[g.cmd])) g.cmd = -1;
   let tip = null;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < PARTY; i++) {
     const x = x0 + i * (cw + gap), y = y0, c = members[i];
-    const selected = g.sel.includes(i), prim = g.sel[0] === i;
-    b.rect(x, y, cw, ch, selected ? '#1c2c4cf2' : '#0e1830ee', 8);
-    b.rectOutline(x, y, cw, ch, prim ? '#ffd23f' : selected ? '#ffd23f88' : '#7fc8ff44', prim ? 2 : 1, 8);
-    const over = hit(x, y, cw, ch);
-    b.text(String(i + 1), x + 6, y + 4, { size: 11, weight: 900, color: '#ffd23f' });
-    if (!c) { b.text('Empty — catch a critter!', x + cw / 2, y + ch / 2 - 8, { size: 12, align: 'center', color: '#6a7a98' }); continue; }
-    const fainted = c.hp <= 0;
-    b.rect(x + 8, y + 18, 60, 60, '#00000044', 6);
-    sprite(b, 'c' + c.species, x + 8, y + 18, 60, 60, { color: fainted ? '#555566' : c.on ? '#ffffff' : '#b8c0d0', flip: true });
-    b.text(critName(c), x + 74, y + 5, { size: 13, weight: 800, color: RARITY[c.rarity].color, maxWidth: cw - 82 });
-    b.rect(x + 8, y + 64, 34, 14, '#000000aa', 4);
-    b.text(`Lv ${c.level}`, x + 25, y + 64, { size: 11, weight: 800, align: 'center', color: '#f4f0d8' });
-    elChip(b, c.el, x + 74, y + 23, true);
-    const st = fainted ? `fainted ${Math.max(0, Math.ceil((c.faintUntil - s.tick) / TICK_RATE))}s` : c.on ? (c.auto ? 'out · auto' : 'out · manual') : 'in orb';
-    b.text(st, x + 120, y + 24, { size: 10, weight: 700, color: fainted ? '#ff8a8a' : c.on ? '#a8ffb8' : '#a8b8d8' });
+    const over = hit(x, y, cw, ch), open = g.cmd === i;
+    box(x, y, cw, ch, open ? PAL.raised : over ? '#332a5c' : PAL.panel);
+    if (open || (g.sel.includes(i) && c)) b.rectOutline(x - 1, y - 1, cw + 2, ch + 2, open ? PAL.gold : PAL.gold + '88', 2);
+    b.text(String(i + 1), x + 6, y + 5, { size: S1, color: PAL.gold + 'aa' });
+    if (!c) {
+      pix(b, ORB_SHUT, x + 10, y + 16, 3, ORB_EMPTY);
+      b.text('EMPTY', x + 56, y + 16, { size: S2, color: PAL.dim });
+      b.text('CLICK TO CATCH ONE', x + 56, y + 38, { size: S1, color: PAL.dim });
+      if (over) {
+        tip = { title: 'Catch a critter', lines: ['Weaken a wild critter below ' + CATCH_HP + '% health,', 'then click here and click it to throw an orb.', '!Only wild critters can be caught'], x };
+        if (input.pressed('Mouse0')) startCatch(g, me);
+      }
+      continue;
+    }
+    const fainted = c.hp <= 0, far = c.on && !near(me, c);
+    // Orb: open while the critter is out, shut while it's inside; the critter shows beside it.
+    pix(b, c.on ? ORB_OPEN : ORB_SHUT, x + 8, y + 14, 2, fainted ? ORB_DIM : ORB_PAL);
+    sprite(b, 'c' + c.species, x + 34, y + 10, 44, 44, { flip: true, color: fainted ? '#4a4458' : c.on ? '#ffffff' : '#ffffff70' });
+    const tx = x + 82, tw = cw - 90;
+    b.text(critName(c).toUpperCase(), tx, y + 7, { size: S1, color: RARITY[c.rarity].color });
+    b.text(`LV${c.level}`, tx, y + 19, { size: S1, color: PAL.text });
+    elChip(b, c.el, tx + 34, y + 17);
     const hf = c.hp / c.maxhp;
-    bar(b, x + 74, y + 42, cw - 82, 9, hf, hpCol(hf));
-    b.text(`${c.hp}/${c.maxhp}`, x + 74 + (cw - 82) / 2, y + 41, { size: 9, weight: 800, align: 'center', color: '#ffffff' });
+    bar(b, tx, y + 32, tw, 7, hf, hpCol(hf));
     const xf = c.level >= MAX_LEVEL ? 1 : c.xp / xpToNext(c.level);
-    bar(b, x + 74, y + 54, cw - 82, 4, xf, '#7fb8ff');
-    // Move cooldown pips.
+    bar(b, tx, y + 39, tw, 3, xf, '#7fb8ff');
+    const st = fainted ? `FAINTED ${Math.max(0, Math.ceil((c.faintUntil - s.tick) / TICK_RATE))}S` : far ? 'TOO FAR' : c.on ? (c.queue.length ? `OUT · ${c.queue.length} QUEUED` : 'OUT') : 'IN ORB';
+    b.text(st, tx, y + 48, { size: S1, color: fainted ? '#ff8a8a' : far ? '#ffb06a' : c.on ? '#a8ffb8' : PAL.dim });
+    // Move readiness pips.
     const known = movesKnown(c);
     for (let k = 0; k < 4; k++) {
-      const mx = x + 74 + k * 27, my = y + 63;
       const ready = k < known && s.tick >= c.mcd[k];
-      b.rect(mx, my, 24, 10, k >= known ? '#222a3a' : ready ? ELEMENTS[moveOf(c, k).el].color : '#3a4258', 3);
+      b.rect(x + cw - 10 - (3 - k) * 7, y + 50, 5, 5, k >= known ? '#1b1630' : ready ? ELEMENTS[moveOf(c, k).el].color : '#4a4060');
     }
-    if (c.queue.length) b.text(`queued ${c.queue.length}`, x + cw - 8, y + 76, { size: 10, align: 'right', color: '#ffe680' });
-    // Out/recall and auto buttons.
-    const bx = x + 74, by = y + 76;
-    const btn = (lx, w, label, on) => {
-      const ov = hit(lx, by, w, 14);
-      b.rect(lx, by, w, 14, on ? '#2f7fd0' : ov ? '#2e4266' : '#22324e', 4);
-      b.text(label, lx + w / 2, by + 1, { size: 10, weight: 800, align: 'center', color: '#f4f0d8' });
-      return ov && input.pressed('Mouse0');
-    };
-    if (btn(bx, 50, c.on ? 'Recall' : 'Send', false)) { g.sel = [i]; toggleOut(g, me, [i]); }
-    if (btn(bx + 54, 40, 'Auto', c.auto)) send(g, encode.auto(i, !c.auto));
     if (over) {
-      if (input.pressed('Mouse0') && p.y < by) selectMember(g, i, input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
-      tip = { c, x };
+      if (input.pressed('Mouse0')) clickMember(g, me, i);
+      tip = {
+        title: critName(c),
+        lines: [SPECIES[c.species].blurb, fainted ? '!Fainted: rest at the healing centre' : far ? '!Too far away to hear you: walk closer' : c.on ? 'Click for moves and recall' : 'Click, then click the ground to send it out'],
+        x,
+      };
     }
   }
-  // Move bar for the primary critter.
-  const c = members[g.sel[0]];
-  if (c) {
-    const bw = 128, bh = 46, mx0 = x0, my0 = y0 - bh - 10;
-    const known = movesKnown(c);
-    for (let k = 0; k < 4; k++) {
-      const x = mx0 + k * (bw + 8), y = my0, mv = moveOf(c, k), have = k < known;
-      const col = ELEMENTS[mv.el].color;
-      b.rect(x, y, bw, bh, have ? '#14213af0' : '#0e1424e0', 8);
-      b.rect(x, y, 6, bh, have ? col : '#333a48', 3);
-      b.rectOutline(x, y, bw, bh, g.aim && g.aim.kind === 'move' && g.aim.slot === k ? '#ffd23f' : '#7fc8ff44', g.aim && g.aim.slot === k ? 2 : 1, 8);
-      b.text(KEYS[k], x + 14, y + 5, { size: 13, weight: 900, color: '#ffd23f' });
-      b.text(have ? mv.name : `Lv ${MOVE_LEVELS[k]}`, x + 30, y + 5, { size: 13, weight: 800, color: have ? '#f4f0d8' : '#5a6a88', maxWidth: bw - 36 });
-      if (have) b.text(`${ELEMENTS[mv.el].name} · ${mv.kind}`, x + 30, y + 25, { size: 10, color: col });
-      const cd = c.mcd[k] - s.tick;
-      if (have && cd > 0) {
-        const f = cd / mv.cdT;
-        b.rect(x, y + bh * (1 - f), bw, bh * f, '#00000088', 6);
-        b.text(String(Math.ceil(cd / TICK_RATE)), x + bw - 10, y + 14, { size: 16, weight: 900, align: 'right', color: '#ffffff' });
-      }
-      const q = c.queue.filter((qq) => qq.slot === k).length;
-      if (q) b.text('•'.repeat(q), x + bw - 8, y + 30, { size: 12, weight: 900, align: 'right', color: '#ffe680' });
-      if (hit(x, y, bw, bh)) {
-        const t = g.inspect && g.sess.state.byId.get(g.inspect);
-        const lines = have ? moveLines(mv) : [`Learned at level ${MOVE_LEVELS[k]}`, ...moveLines(mv)];
-        if (t && t.kind === K_CRIT && mv.pow) { const w = effWord(mv.el, t.el); if (w) lines.push(`!${w} against ${critName(t)}`); }
-        tooltip(b, mv.name, lines, x, y - 6, 280);
-        if (input.pressed('Mouse0') && have) beginMove(g, tamerOf(g), k, -1, -1);
-      }
-    }
-    b.text(`${critName(c)} · click a move or press Q/W/E/R, then a target · queues up to 3`, mx0, my0 - 18, { size: 11, color: '#8fa0c0' });
-  }
-  if (tip && !tip.c.on && tip.c.hp > 0) tooltip(b, critName(tip.c), [SPECIES[tip.c.species].blurb, 'F: send out at the cursor · 1-3: select'], tip.x, y0 - 64, 260);
+  if (g.cmd >= 0) drawCommandMenu(g, b, me, x0 + g.cmd * (cw + gap) + cw / 2, y0 - 8, hit);
+  else if (tip) tooltip(b, tip.title, tip.lines, tip.x, y0 - 8);
+  return x0 + totalW;
 }
 
-function drawBag(g, b, me, width, height, hit) {
-  const s = g.sess.state, sz = 44, gap = 6, x0 = width - (sz + gap) * 3 - 10, y0 = height - (sz + gap) * 2 - 34;
-  b.rect(x0 - 8, y0 - 28, (sz + gap) * 3 + 10, (sz + gap) * 2 + 60, '#0e1830ee', 8);
-  hit(x0 - 8, y0 - 28, (sz + gap) * 3 + 10, (sz + gap) * 2 + 60);
-  b.text(`◉ ${me.gold}`, x0, y0 - 22, { size: 15, weight: 900, color: '#ffd23f' });
-  b.text('Bag · 4-9', x0 + (sz + gap) * 3 - 8, y0 - 20, { size: 11, align: 'right', color: '#8fa0c0' });
-  let tip = null;
+/** Click on party card i. */
+function clickMember(g, me, i) {
+  const s = g.sess.state, c = s.byId.get(me.party[i]);
+  sfx.click();
+  g.sel = [i];
+  if (!c) return;
+  if (c.hp <= 0) { fail(`${critName(c)} has fainted — rest at the healing centre`); return; }
+  if (!c.on) {
+    if (!me.on) { fail('You are down'); return; }
+    g.cmd = -1; g.aim = { kind: 'send', member: i };
+    return;
+  }
+  if (!near(me, c)) { fail(`${critName(c)} is too far away to hear you`); return; }
+  g.cmd = g.cmd === i ? -1 : i;
+}
+
+/** Throw mode for an empty slot: the best orb in the bag. */
+function startCatch(g, me) {
+  sfx.click();
+  let best = -1;
+  me.bag.forEach((it, i) => { if (it && ITEMS[it.it].kind === 'orb' && (best < 0 || ITEMS[it.it].mult > ITEMS[me.bag[best].it].mult)) best = i; });
+  if (best < 0) { fail('No orbs left — buy some at a Lodge'); return; }
+  g.cmd = -1;
+  g.aim = { kind: 'orb', bag: best };
+}
+
+/** Moves, recall and auto for the critter whose card is open; centred over (cx, bottom). */
+function drawCommandMenu(g, b, me, cx, bottom, hit) {
+  const s = g.sess.state, i = g.cmd, c = s.byId.get(me.party[i]);
+  const bw = 150, bh = 36, gap = 6, w = bw * 2 + gap * 3, h = 18 + (bh + gap) * 2 + 24 + 22;
+  const x = Math.round(Math.max(8, Math.min(app.width - w - 8, cx - w / 2))), y = Math.round(bottom - h);
+  box(x, y, w, h, PAL.sunk);
+  hit(x, y, w, h);
+  b.text(`${critName(c).toUpperCase()} · MOVES`, x + gap + 2, y + 6, { size: S1, color: PAL.gold });
+  const known = movesKnown(c);
+  let tipMv = null;
+  for (let k = 0; k < 4; k++) {
+    const bx = x + gap + (k % 2) * (bw + gap), by = y + 18 + Math.floor(k / 2) * (bh + gap), mv = moveOf(c, k), have = k < known;
+    const over = hit(bx, by, bw, bh), aiming = g.aim && g.aim.kind === 'move' && g.aim.slot === k;
+    box(bx, by, bw, bh, !have ? '#1b1630' : aiming ? PAL.hover : over ? PAL.hover : PAL.raised, aiming);
+    b.rect(bx + 2, by + 2, 4, bh - 4, have ? ELEMENTS[mv.el].color : '#4a4060');
+    b.text(KEYS[k], bx + 11, by + 6, { size: S2, color: have ? PAL.gold : PAL.dim });
+    b.text(have ? mv.name.toUpperCase() : `LEARNS AT LV${MOVE_LEVELS[k]}`, bx + 28, by + 7, { size: S1, color: have ? PAL.text : PAL.dim });
+    if (have) b.text(`${ELEMENTS[mv.el].name} ${mv.kind}`.toUpperCase(), bx + 28, by + 21, { size: S1, color: ELEMENTS[mv.el].color });
+    const cd = c.mcd[k] - s.tick;
+    if (have && cd > 0) {
+      const f = Math.min(1, cd / mv.cdT);
+      b.rect(bx + 2, by + 2 + Math.round((bh - 4) * (1 - f)), bw - 4, Math.round((bh - 4) * f), '#00000088');
+      b.text(String(Math.ceil(cd / TICK_RATE)), bx + bw - 8, by + 11, { size: S2, align: 'right', color: '#ffffff' });
+    }
+    const q = c.queue.filter((qq) => qq.slot === k).length;
+    if (q) b.text('•'.repeat(q), bx + bw - 8, by + 24, { size: S1, align: 'right', color: PAL.gold });
+    if (over) {
+      tipMv = { mv, have, k, bx, by };
+      if (input.pressed('Mouse0') && have) { sfx.click(); beginMove(g, me, k, -1, -1); }
+    }
+  }
+  const ry = y + 18 + (bh + gap) * 2, bw2 = (w - gap * 4) / 3;
+  const btn = (k, label, on) => {
+    const bx = x + gap + k * (bw2 + gap), over = hit(bx, ry, bw2, 24);
+    box(bx, ry, bw2, 24, on ? PAL.hot : over ? PAL.hover : PAL.raised, on);
+    b.text(label, bx + bw2 / 2, ry + 8, { size: S1, align: 'center', color: PAL.text });
+    return over && input.pressed('Mouse0');
+  };
+  if (btn(0, 'RECALL (F)', false)) { sfx.click(); send(g, encode.recall(i)); g.cmd = -1; }
+  if (btn(1, c.auto ? 'AUTO: ON' : 'AUTO: OFF', c.auto)) { sfx.click(); send(g, encode.auto(i, !c.auto)); }
+  if (btn(2, 'HEEL (H)', false)) { sfx.click(); send(g, encode.order(1 << i, ORD.FOLLOW)); }
+  b.text('PICK A MOVE, THEN A TARGET · QUEUES 3', x + w / 2, ry + 31, { size: S1, align: 'center', color: PAL.dim });
+  if (tipMv) {
+    const t = g.hover && s.byId.get(g.hover);
+    const lines = tipMv.have ? moveLines(tipMv.mv) : [`Learned at level ${MOVE_LEVELS[tipMv.k]}`, ...moveLines(tipMv.mv)];
+    if (t && t.kind === K_CRIT && tipMv.mv.pow) { const wd = effWord(tipMv.mv.el, t.el); if (wd) lines.push(`!${wd} against ${critName(t)}`); }
+    tooltip(b, tipMv.mv.name, lines, tipMv.bx, y - 6);
+  }
+}
+
+function drawBag(g, b, me, x0, height, hit) {
+  const s = g.sess.state, sz = 30, gap = 4, x = x0 + 14, y = height - 12 - (sz * 2 + gap) - 22, w = sz * 3 + gap * 2 + 12, h = sz * 2 + gap + 34;
+  box(x - 6, y - 6, w, h);
+  hit(x - 6, y - 6, w, h);
+  coin(b, x, y - 1, 1);
+  b.text(String(me.gold), x + 12, y, { size: S1, color: PAL.gold });
+  b.text('BAG', x + w - 12, y, { size: S1, align: 'right', color: PAL.dim });
   const lodge = atLodge(s, me);
+  let tip = null;
   me.bag.forEach((it, i) => {
-    const x = x0 + (i % 3) * (sz + gap), y = y0 + Math.floor(i / 3) * (sz + gap);
-    b.rect(x, y, sz, sz, '#1c2a44', 6);
-    if (g.aim && g.aim.kind === 'orb' && g.aim.bag === i) b.rectOutline(x - 2, y - 2, sz + 4, sz + 4, '#ffd23f', 2, 7);
-    b.text(String(i + 4), x + 3, y + 1, { size: 9, weight: 900, color: '#ffd23f99' });
+    const bx = x + (i % 3) * (sz + gap), by = y + 14 + Math.floor(i / 3) * (sz + gap);
+    const aiming = g.aim && g.aim.kind === 'orb' && g.aim.bag === i;
+    box(bx, by, sz, sz, aiming ? PAL.hover : PAL.sunk, true);
+    if (aiming) b.rectOutline(bx - 1, by - 1, sz + 2, sz + 2, PAL.gold, 2);
+    b.text(String(i + 4), bx + 3, by + 3, { size: S1, color: PAL.dim });
     if (!it) return;
-    sprite(b, 'i' + it.it, x + 6, y + 6, sz - 12, sz - 12);
-    if (ITEMS[it.it].stack) b.text(`×${it.n}`, x + sz - 3, y + sz - 14, { size: 11, weight: 900, align: 'right', color: '#ffffff' });
-    if (hit(x, y, sz, sz)) {
-      tip = { it: it.it, x, y };
+    sprite(b, 'i' + it.it, bx + 4, by + 4, sz - 8, sz - 8);
+    if (ITEMS[it.it].stack) b.text(String(it.n), bx + sz - 3, by + sz - 11, { size: S1, align: 'right', color: '#ffffff' });
+    if (hit(bx, by, sz, sz)) {
+      tip = { it: it.it, x: bx };
       if (input.pressed('Mouse0')) useBag(g, me, i, -1, -1);
       if (input.pressed('Mouse2')) { if (lodge) send(g, encode.sell(i)); else fail('Sell items at a Lodge'); }
     }
   });
-  b.text(lodge ? 'Right-click: sell' : 'Click or key to use', x0, y0 + (sz + gap) * 2 + 2, { size: 10, color: '#6a7a98' });
-  if (tip) { const I = ITEMS[tip.it]; tooltip(b, I.name, [I.tip, I.kind === 'orb' ? 'Then click a weakened wild critter' : I.kind === 'held' ? 'Works while carried' : 'Used on your selected critter'], Math.min(width - 290, tip.x - 120), tip.y - 8, 280); }
-}
-
-function drawShop(g, b, me, width, hit) {
-  const s = g.sess.state, cols = 4, isz = 50, gap = 10, w = cols * (isz + gap) + gap + 20, h = 380;
-  const x = width - w - 12, y = 58;
-  b.rect(x, y, w, h, '#0e1830f4', 10);
-  b.rectOutline(x, y, w, h, '#7fc8ff55', 1, 10);
-  hit(x, y, w, h);
-  b.text('Lodge Shop', x + 14, y + 10, { size: 18, weight: 800, color: '#f4f0d8' });
-  const here = atLodge(s, me);
-  b.text(here ? 'Click to buy' : 'Visit a Lodge to buy', x + w - 14, y + 14, { size: 12, align: 'right', color: here ? '#8affb0' : '#ff9a9a' });
-  let tip = null;
-  const section = (label, list, y0) => {
-    b.text(label, x + 14, y0, { size: 12, weight: 700, color: '#8fa0c0' });
-    list.forEach((it, k) => {
-      const ix = x + 10 + gap + (k % cols) * (isz + gap), iy = y0 + 20 + Math.floor(k / cols) * (isz + 24);
-      b.rect(ix, iy, isz, isz, '#1c2a44', 6);
-      sprite(b, 'i' + it, ix + 5, iy + 5, isz - 10, isz - 10);
-      const err = buyError(s, me, it);
-      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 3, { size: 11, weight: 700, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : '#ffe680' });
-      if (hit(ix, iy, isz, isz + 16)) {
-        b.rectOutline(ix - 2, iy - 2, isz + 4, isz + 4, '#ffd23f', 2, 6);
-        tip = { it, err };
-        if (input.pressed('Mouse0')) { if (err) fail(err); else send(g, encode.buy(it)); }
-      }
-    });
-  };
-  section('Orbs and medicine', [0, 1, 2, 3, 4, 5, 6], y + 40);
-  section('Held items · help your whole party', [7, 8, 9, 10, 11, 12, 13], y + 40 + 20 + 2 * (isz + 24) + 6);
   if (tip) {
     const I = ITEMS[tip.it];
-    tooltip(b, `${I.name} (${I.cost})`, [I.tip, tip.err ? '!' + tip.err : 'Click to buy'], x - 290, Math.min(app.height - 160, input.pointer.y + 60), 280);
+    tooltip(b, I.name, [I.tip, I.kind === 'orb' ? 'Click, then a weakened wild critter' : I.kind === 'held' ? 'Works while carried' : 'Used on your selected critter', ...(lodge ? ['Right-click: sell'] : [])], tip.x - 80, y - 10);
   }
 }
 
-function drawStorage(g, b, me, width, height, hit) {
-  const s = g.sess.state, n = me.storage.length, sz = 52, w = n * (sz + 6) + 16, x = width / 2 - w / 2 + 40, y = height - 92 - 10 - 46 - 10 - 26 - 74;
-  b.rect(x, y, w, 70, '#0e1830ee', 8);
-  hit(x, y, w, 70);
-  b.text('Lodge storage — click to swap with your selected critter (in its orb)', x + 8, y + 3, { size: 10, color: '#8fa0c0', maxWidth: Math.max(w, 400) });
-  me.storage.forEach((r, i) => {
-    const sx = x + 8 + i * (sz + 6), sy = y + 16;
-    b.rect(sx, sy, sz, sz, '#1c2a44', 6);
-    sprite(b, 'c' + r.species, sx + 2, sy + 2, sz - 4, sz - 4, { flip: true });
-    b.text(`${r.level}`, sx + sz - 3, sy + sz - 13, { size: 10, weight: 900, align: 'right', color: '#ffffff' });
-    if (hit(sx, sy, sz, sz)) {
-      const sp = SPECIES[r.species];
-      tooltip(b, `${sp.name} · Lv ${r.level}`, [`${ELEMENTS[sp.el].name} · ${RARITY[sp.rarity].name} · ${sp.role}`, sp.blurb], sx, sy - 6, 260);
-      if (input.pressed('Mouse0')) {
-        const c = primary(g);
-        if (!c) return;
-        if (c.on) fail(`Recall ${critName(c)} first (F)`); else send(g, encode.swap(g.sel[0], i));
+/** The shop, only beside a Lodge; at the healing centre it also holds storage. */
+function drawShop(g, b, me, width, height, hit) {
+  const s = g.sess.state, base = atBase(s, me), cols = 4, isz = 36, gap = 8;
+  const w = cols * (isz + gap) + gap + 16, storeRows = base ? 1 : 0;
+  const h = 34 + 2 * (16 + 2 * (isz + 20)) + (storeRows ? 30 + isz + 8 : 0) + 32;
+  const x = width - w - 12, y = Math.max(56, Math.round(height / 2 - h / 2 - 40));
+  box(x, y, w, h);
+  hit(x, y, w, h);
+  b.text(base ? 'HEALING CENTRE' : 'WAYSTATION', x + 12, y + 10, { size: S2, color: PAL.gold });
+  let tip = null, yy = y + 34;
+  const section = (label, list) => {
+    b.text(label, x + 12, yy, { size: S1, color: PAL.dim });
+    list.forEach((it, k) => {
+      const ix = x + 8 + gap + (k % cols) * (isz + gap), iy = yy + 14 + Math.floor(k / cols) * (isz + 20);
+      const err = buyError(s, me, it), over = hit(ix, iy, isz, isz + 14);
+      box(ix, iy, isz, isz, over ? PAL.hover : PAL.sunk, !over);
+      sprite(b, 'i' + it, ix + 5, iy + 5, isz - 10, isz - 10);
+      b.text(String(ITEMS[it].cost), ix + isz / 2, iy + isz + 4, { size: S1, align: 'center', color: err === 'Not enough gold' ? '#ff8080' : PAL.gold });
+      if (over) {
+        tip = { it, err, x: ix };
+        if (input.pressed('Mouse0')) { if (err) fail(err); else send(g, encode.buy(it)); }
       }
-    }
-  });
+    });
+    yy += 16 + 2 * (isz + 20);
+  };
+  section('ORBS AND MEDICINE', [0, 1, 2, 3, 4, 5, 6]);
+  section('HELD ITEMS · WHOLE PARTY', [7, 8, 9, 10, 11, 12, 13]);
+  if (base) {
+    b.text(me.storage.length ? 'STORAGE · CLICK TO SWAP' : 'STORAGE · EMPTY', x + 12, yy, { size: S1, color: PAL.dim });
+    me.storage.forEach((r, i) => {
+      const sx = x + 8 + gap + (i % cols) * (isz + gap), sy = yy + 14;
+      if (i >= cols) return;
+      const over = hit(sx, sy, isz, isz);
+      box(sx, sy, isz, isz, over ? PAL.hover : PAL.sunk, !over);
+      sprite(b, 'c' + r.species, sx + 2, sy + 2, isz - 4, isz - 4, { flip: true });
+      b.text(String(r.level), sx + isz - 3, sy + isz - 10, { size: S1, align: 'right', color: '#ffffff' });
+      if (over) {
+        const sp = SPECIES[r.species], c = primary(g);
+        tooltip(b, `${sp.name} · Lv ${r.level}`, [`${ELEMENTS[sp.el].name} · ${RARITY[sp.rarity].name} · ${sp.role}`, sp.blurb, c ? `Swaps with ${critName(c)} (in its orb)` : 'Swaps with your selected critter'], sx - 260, sy - 6);
+        if (input.pressed('Mouse0') && c) { if (c.on) fail(`Recall ${critName(c)} first`); else send(g, encode.swap(g.sel[0], i)); }
+      }
+    });
+    yy += 30 + isz + 8;
+  }
+  b.text(base ? 'CRITTERS IN ORBS HEAL HERE' : 'RIGHT-CLICK BAG ITEMS TO SELL', x + w / 2, y + h - 26, { size: S1, align: 'center', color: base ? '#a8ffb8' : PAL.dim });
+  b.text('B: HIDE THIS', x + w / 2, y + h - 14, { size: S1, align: 'center', color: PAL.dim });
+  if (tip) {
+    const I = ITEMS[tip.it];
+    tooltip(b, `${I.name} (${I.cost})`, [I.tip, tip.err ? '!' + tip.err : 'Click to buy'], tip.x - 300, Math.min(app.height - 160, input.pointer.y + 40));
+  }
 }
 
-function drawInspect(g, b, width, height, x, hit) {
-  const s = g.sess.state, e = g.inspect && s.byId.get(g.inspect);
+/** A small card by the cursor for whatever it's over. */
+function drawHoverTip(g, b) {
+  const s = g.sess.state, e = g.hover && s.byId.get(g.hover);
   if (!e || !shown(g, e)) return;
-  const w = 250, h = e.kind === K_CRIT ? 96 : 56, y = height - h - 10 - (tamerOf(g) ? 160 : 0);
-  b.rect(x, y, w, h, '#0e1830e6', 8);
-  hit(x, y, w, h);
-  let title = '', sub = '';
+  let title = '', sub = '', hint = '', hintCol = '#ffe680';
+  const me = tamerOf(g);
   if (e.kind === K_CRIT) {
     title = critName(e);
-    sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, RARITY[e.rarity].name, `Lv ${e.level}`].join(' · ');
-    b.rect(x + 6, y + 6, 50, 50, '#00000044', 6);
-    sprite(b, 'c' + e.species, x + 6, y + 6, 50, 50, { flip: true });
+    sub = [e.role === R_WILD ? 'Wild' : e.role === R_GYM ? 'Gym leader’s' : e.role === R_LANE ? `${TEAM_NAMES[e.team]} lane` : `${tamerName(g, s.byId.get(e.owner))}’s`, ELEMENTS[e.el].name, `Lv ${e.level}`].join(' · ');
+    if (e.role === R_WILD && me) {
+      const pct = Math.floor(e.hp * 100 / e.maxhp), orb = me.bag.find((it) => it && ITEMS[it.it].kind === 'orb');
+      if (pct > CATCH_HP) hint = `Weaken below ${CATCH_HP}% to catch`;
+      else { hint = orb ? `Catchable! ${catchChance(e, orb.it)}% with a ${ITEMS[orb.it].name}` : 'Catchable — buy orbs at a Lodge'; hintCol = '#8affb0'; }
+    } else if (e.role !== R_WILD && e.role !== R_PARTY) hint = '';
+    else if (e.role === R_PARTY && e.owner !== g.tamer) hint = 'Owned — can’t be caught';
+    if (e.capture) { hint = `Catching… ${e.capture.chance}%`; hintCol = PAL.gold; }
   } else if (e.kind === K_TAMER) { title = tamerName(g, e); sub = e.team === 1 ? `${RIVALS[e.k].title} · Umbral Four` : 'Tamer'; }
   else if (e.kind === K_TRAINER) {
     const c = s.byId.get(e.crit);
     title = e.team === 0 ? 'Academy cadet' : 'Umbral heir';
     sub = e.state === TR_MARCH && c ? `with ${critName(c)} Lv ${c.level}` : e.state === TR_RETURN ? 'heading back to the academy' : 'resting';
-  }
-  else if (e.kind === K_ACADEMY) {
+  } else if (e.kind === K_ACADEMY) {
     const home = s.ents.filter((o) => o.kind === K_TRAINER && o.home === e.id).length;
-    title = `${TEAM_NAMES[e.team]} academy`; sub = `${home} trainers · ${isProtected(s, e) ? 'protected by the academy in front' : 'can be attacked'}`;
-  }
-  else if (e.kind === K_BEACON) { title = `${TEAM_NAMES[e.team]} Beacon`; sub = isProtected(s, e) ? 'protected until an inner academy falls' : 'destroy it to win!'; }
-  const tx = e.kind === K_CRIT ? x + 62 : x + 10;
-  b.text(title, tx, y + 6, { size: 14, weight: 800, color: e.team === 0 ? '#9fd3ff' : e.team === 1 ? '#ff9a9a' : '#f2d08a', maxWidth: w - (tx - x) - 8 });
-  b.text(sub, tx, y + 24, { size: 11, color: '#c8d4e8', maxWidth: w - (tx - x) - 8 });
-  const hf = e.hp / e.maxhp;
-  bar(b, tx, y + 40, w - (tx - x) - 10, 9, hf, hpCol(hf));
-  if (e.kind === K_CRIT) {
-    elChip(b, e.el, x + 8, y + 62, true);
-    const me = tamerOf(g), c = primary(g);
-    let line = '';
-    if (e.role === R_WILD && me) {
-      const pct = Math.floor(e.hp * 100 / e.maxhp);
-      const orb = me.bag.find((it) => it && ITEMS[it.it].kind === 'orb');
-      line = pct > CATCH_HP ? `Weaken below ${CATCH_HP}% to catch` : orb ? `Catchable! ${catchChance(e, orb.it)}% with a ${ITEMS[orb.it].name}` : 'Catchable — buy orbs at a Lodge';
-    }
-    if (c && e.team !== 0) {
-      const best = Math.max(...SPECIES[c.species].moves.slice(0, movesKnown(c)).map((k) => (MOVES[k].pow ? matchup(MOVES[k].el, e.el) : 100)));
-      if (best > 100) line = line || `${critName(c)} has a super effective move!`;
-    }
-    b.text(line, x + 54, y + 63, { size: 11, weight: 700, color: line.startsWith('Catchable!') ? '#8affb0' : '#ffe680', maxWidth: w - 60 });
-    if (e.capture) b.text(`Catching… ${e.capture.chance}%`, x + 8, y + 80, { size: 11, weight: 800, color: '#ffd23f' });
-  }
-  void width;
+    title = `${TEAM_NAMES[e.team]} academy`; sub = `${home} trainers · ${isProtected(s, e) ? 'protected' : 'can be attacked'}`;
+  } else if (e.kind === K_BEACON) { title = `${TEAM_NAMES[e.team]} Beacon`; sub = isProtected(s, e) ? 'protected until an inner academy falls' : 'destroy it to win!'; }
+  else if (e.kind === K_LODGE) { title = e.base ? 'Healing centre' : 'Waystation'; sub = e.base ? 'walk up to heal critters in their orbs · shop' : 'shop · rest'; }
+  const p = input.pointer, w = Math.max(textW(title, S1), textW(sub, S1), textW(hint, S1)) + 16, h = hint ? 46 : 34;
+  const x = Math.min(app.width - w - 4, p.x + 18), y = Math.min(app.height - h - 4, p.y + 18);
+  box(x, y, w, h, PAL.sunk);
+  b.text(title.toUpperCase(), x + 8, y + 6, { size: S1, color: e.team === 0 ? '#9fd3ff' : e.team === 1 ? '#ff9a9a' : '#f2d08a' });
+  b.text(sub, x + 8, y + 17, { size: S1, color: PAL.text });
+  if (e.kind !== K_LODGE) bar(b, x + 8, y + 27, w - 16, 4, e.hp / e.maxhp, hpCol(e.hp / e.maxhp));
+  if (hint) b.text(hint, x + 8, y + 34, { size: S1, color: hintCol });
 }
 
 function drawSpectatorBar(g, b, hit) {
-  const x = 10, y = 10, w = 300, offline = g.kind === 'spectate', h = offline ? 84 : 54;
-  b.rect(x, y, w, h, '#0e1830e6', 8);
+  const x = 12, y = 12, w = 300, offline = g.kind === 'spectate', h = offline ? 74 : 46;
+  box(x, y, w, h);
   hit(x, y, w, h);
-  b.text('WATCHING', x + 12, y + 8, { size: 12, weight: 900, color: '#ffd23f' });
-  b.text('1-8 follow · D auto cam · Tab', x + w - 12, y + 9, { size: 11, align: 'right', color: '#8fa0c0' });
+  b.text('WATCHING', x + 10, y + 9, { size: S2, color: PAL.gold });
+  b.text('1-8 FOLLOW · D AUTO · TAB', x + w - 10, y + 12, { size: S1, align: 'right', color: PAL.dim });
   const f = g.follow && g.sess.state.byId.get(g.follow);
-  b.text(f ? `Following ${tamerName(g, f)}` : g.director ? 'Auto camera' : 'Free camera', x + 12, y + 30, { size: 12, color: '#c8d4e8' });
+  b.text((f ? `Following ${tamerName(g, f)}` : g.director ? 'Auto camera' : 'Free camera').toUpperCase(), x + 10, y + 30, { size: S1, color: PAL.text });
   if (offline) {
     const chip = (cx, label, on) => {
-      const over = hit(cx, y + 52, 46, 24);
-      b.rect(cx, y + 52, 46, 24, on ? '#2f7fd0' : over ? '#2e4266' : '#22324e', 5);
-      b.text(label, cx + 23, y + 57, { size: 12, weight: 700, align: 'center', color: '#f4f0d8' });
+      const over = hit(cx, y + 44, 48, 22);
+      box(cx, y + 44, 48, 22, on ? PAL.hot : over ? PAL.hover : PAL.raised, on);
+      b.text(label, cx + 24, y + 51, { size: S1, align: 'center', color: PAL.text });
       return over && input.pressed('Mouse0');
     };
-    if (chip(x + 10, g.sess.paused ? 'Play' : 'Pause', !!g.sess.paused)) g.sess.paused = !g.sess.paused;
-    SPEEDS.forEach((sp, i) => { if (chip(x + 62 + i * 52, `${sp}x`, g.sess.speed === sp)) g.sess.speed = sp; });
+    if (chip(x + 10, g.sess.paused ? 'PLAY' : 'PAUSE', !!g.sess.paused)) g.sess.paused = !g.sess.paused;
+    SPEEDS.forEach((sp, i) => { if (chip(x + 64 + i * 54, `${sp}X`, g.sess.speed === sp)) g.sess.speed = sp; });
   }
 }
 
 function drawScoreboard(g, b, width, height) {
-  const s = g.sess.state, w = 700, h = 420, x = width / 2 - w / 2, y = height / 2 - h / 2 - 30;
-  b.rect(x, y, w, h, '#0b1428f4', 10);
-  b.rectOutline(x, y, w, h, '#7fc8ff55', 1, 10);
+  const s = g.sess.state, w = 720, h = 420, x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2 - 30);
+  box(x, y, w, h, PAL.sunk);
   for (let t = 0; t < 2; t++) {
-    const ty = y + 12 + t * 204;
-    b.text(`${TEAM_NAMES[t]} · ${s.teams[t].kos} KOs · ${s.teams[t].towers} academies taken · ${s.teams[t].badges.reduce((a, v) => a + v, 0)} badges`, x + 16, ty, { size: 15, weight: 800, color: TEAM_COLORS[t] });
+    const ty = y + 14 + t * 204;
+    b.text(`${TEAM_NAMES[t]} · ${s.teams[t].kos} KO · ${s.teams[t].towers} academies taken · ${s.teams[t].badges.reduce((a, v) => a + v, 0)} badges`.toUpperCase(), x + 16, ty, { size: S1, color: TEAM_COLORS[t] });
     s.tamers.filter((tm) => tm.team === t).forEach((tm, k) => {
-      const ry = ty + 24 + k * 44;
+      const ry = ty + 18 + k * 44;
       sprite(b, `t${tm.look}_0`, x + 14, ry, 24, 36);
-      b.text(tamerName(g, tm), x + 44, ry + 2, { size: 13, weight: 700, color: tm.id === g.tamer ? '#ffd23f' : '#f4f0d8', maxWidth: 170 });
-      b.text(`${tm.kos} KO · ${tm.catches} caught · ${tm.deaths} down${tm.on ? '' : ' (down)'}`, x + 44, ry + 20, { size: 11, color: '#8fa0c0' });
+      b.text(tamerName(g, tm).toUpperCase(), x + 44, ry + 4, { size: S1, color: tm.id === g.tamer ? PAL.gold : PAL.text });
+      b.text(`${tm.kos} KO · ${tm.catches} CAUGHT · ${tm.deaths} DOWN${tm.on ? '' : ' (DOWN)'}`, x + 44, ry + 18, { size: S1, color: PAL.dim });
       party(s, tm).forEach((c, j) => {
-        const px = x + 240 + j * 120;
-        sprite(b, 'c' + c.species, px, ry, 38, 38, { flip: true, color: c.hp > 0 ? '#ffffff' : '#555566' });
-        b.text(critName(c), px + 40, ry + 4, { size: 11, weight: 700, color: RARITY[c.rarity].color, maxWidth: 80 });
-        b.text(`Lv ${c.level}`, px + 40, ry + 20, { size: 11, color: '#c8d4e8' });
+        const px = x + 250 + j * 130;
+        sprite(b, 'c' + c.species, px, ry, 36, 36, { flip: true, color: c.hp > 0 ? '#ffffff' : '#555566' });
+        b.text(critName(c).toUpperCase(), px + 40, ry + 6, { size: S1, color: RARITY[c.rarity].color });
+        b.text(`LV${c.level}`, px + 40, ry + 18, { size: S1, color: PAL.text });
       });
-      if (tm.storage.length) b.text(`+${tm.storage.length} stored`, x + w - 12, ry + 12, { size: 11, align: 'right', color: '#8fa0c0' });
+      if (tm.storage.length) b.text(`+${tm.storage.length} STORED`, x + w - 12, ry + 12, { size: S1, align: 'right', color: PAL.dim });
     });
   }
 }
@@ -865,7 +996,7 @@ function drawScoreboard(g, b, width, height) {
 function drawMinimap(g, b, x, y, sz) {
   const s = g.sess.state;
   if (!g.minimap) g.minimap = makeMinimapTexture();
-  b.rect(x - 4, y - 4, sz + 8, sz + 8, '#0e1830e6', 6);
+  box(x - 5, y - 5, sz + 10, sz + 10);
   b.image(g.minimap, x, y, sz, sz);
   const P = (wx, wy) => [x + (wx / (MAP * T)) * sz, y + (wy / (MAP * T)) * sz];
   const map = buildMap();
@@ -915,7 +1046,7 @@ function drawBars(g) {
     if (sx < -60 || sy < -60 || sx > v.w + 60 || sy > v.h + 60) continue;
     if (e.kind === K_CRIT && e.capture) {
       const k = g.catching.get(e.id);
-      b.text(k ? `${k.chance}%` : '…', sx, sy - 4, { size: 13, weight: 900, align: 'center', color: '#ffd23f' });
+      b.text(k ? `${k.chance}%` : '…', sx, sy - 4, { size: 8, weight: 900, align: 'center', color: '#ffd23f' });
       continue;
     }
     const big = e.kind >= K_ACADEMY, tamer = e.kind === K_TAMER;
@@ -926,26 +1057,27 @@ function drawBars(g) {
     if (e.kind === K_CRIT && e.shield > 0) b.rect(sx - w / 2, sy, Math.min(w, w * e.shield / e.maxhp), 2, '#ffffff', 1);
     if (e.kind === K_CRIT && e.role !== R_LANE) {
       b.rect(sx - w / 2 - 20, sy - 3, 18, 12, '#000000bb', 3);
-      b.text(String(e.level), sx - w / 2 - 11, sy - 3, { size: 10, weight: 800, align: 'center', color: '#ffffff' });
+      b.text(String(e.level), sx - w / 2 - 11, sy - 1, { size: 8, weight: 800, align: 'center', color: '#ffffff' });
       b.circle(sx + w / 2 + 6, sy + 2, 4, ELEMENTS[e.el].color);
       if (e.role === R_WILD) {
-        if (e.rarity >= 2) b.text(RARITY[e.rarity].name, sx, sy - 15, { size: 10, weight: 800, align: 'center', color: RARITY[e.rarity].color });
+        if (e.rarity >= 2) b.text(RARITY[e.rarity].name, sx, sy - 15, { size: 8, weight: 800, align: 'center', color: RARITY[e.rarity].color });
         if (e.hp * 100 <= e.maxhp * CATCH_HP && me) {
           const pulse = 0.6 + 0.4 * Math.sin(app.time * 8);
           sprite(b, orb ? 'orb' + orb.it : 'orb0', sx + w / 2 + 12, sy - 6, 14, 14, { color: `rgba(255,255,255,${pulse})` });
         }
       }
     }
-    if (tamer) b.text(tamerName(g, e), sx, sy - 15, { size: 11, weight: 700, align: 'center', color: '#ffffffcc' });
-    if (big && isProtected(s, e)) b.text('protected', sx, sy - 14, { size: 10, align: 'center', color: '#ffffff88' });
+    if (tamer) b.text(tamerName(g, e).toUpperCase(), sx, sy - 12, { size: 8, weight: 700, align: 'center', color: '#ffffffcc' });
+    if (big && isProtected(s, e)) b.text('protected', sx, sy - 14, { size: 8, align: 'center', color: '#ffffff88' });
   }
   scene.texts = scene.texts.filter((t) => app.time - t.t0 < 1.1);
   for (const t of scene.texts) {
     const k = (app.time - t.t0) / 1.1;
     const [sx, sy] = v.screen(t.x, t.y + k * 0.7, t.z);
     const al = Math.round((1 - k * k) * 255).toString(16).padStart(2, '0');
-    b.text(t.text, sx + 1, sy + 1, { size: t.size, weight: 900, align: 'center', color: '#000000' + al });
-    b.text(t.text, sx, sy, { size: t.size, weight: 900, align: 'center', color: t.color + al });
+    const size = t.size >= 14 ? 16 : 8, u = size / 8;
+    b.text(t.text.toUpperCase(), sx + u, sy + u, { size, align: 'center', color: '#000000' + al });
+    b.text(t.text.toUpperCase(), sx, sy, { size, align: 'center', color: t.color + al });
   }
   g.markers = g.markers.filter((m) => app.time - m.t < 0.5);
   for (const m of g.markers) {
@@ -981,7 +1113,8 @@ function gameFrame(g, width, height, dt, interactive) {
           range = null;
         } else if (gp && mv.kind === MV.BLAST) targeting = { x: gp[0], y: gp[1], r: mv.radius, color: col };
       }
-    } else if (g.aim.kind === 'orb') range = { x: me.x / T, y: me.y / T, r: 7 };
+    } else if (g.aim.kind === 'orb') range = { x: me.x / T, y: me.y / T, r: ORB_RANGE };
+    else if (g.aim.kind === 'send') range = { x: me.x / T, y: me.y / T, r: THROW_RANGE };
   }
   const sel = me ? g.sel.map((i) => me.party[i]).filter(Boolean) : [];
   app.batch.flush();
@@ -990,15 +1123,16 @@ function gameFrame(g, width, height, dt, interactive) {
   if (!interactive) return;
   if (g.sess.catchingUp && !g.disconnected) {
     const b = app.batch;
-    b.rect(width / 2 - 160, height / 2 - 30, 320, 60, '#0e1830ee', 6);
-    b.text('Catching up…', width / 2, height / 2 - 10, { size: 18, weight: 700, align: 'center', color: '#f4f0d8' });
+    box(width / 2 - 160, height / 2 - 30, 320, 60);
+    b.text('CATCHING UP…', width / 2, height / 2 - 8, { size: 16, align: 'center', color: '#f4f0e6' });
     return;
   }
   const hud = drawHUD(g, width, height);
   if (g.aim) {
     const p = input.pointer;
-    const label = g.aim.kind === 'orb' ? 'Throw orb at a wild critter' : g.aim.kind === 'order' ? 'Go! (point or target)' : moveOf(s.byId.get(me.party[g.aim.member]), g.aim.slot).name;
-    app.batch.text(label, p.x + 16, p.y + 14, { size: 13, weight: 800, color: '#ffd23f' });
+    const label = g.aim.kind === 'orb' ? 'Throw an orb at a wild critter' : g.aim.kind === 'send' ? `Send out ${critName(s.byId.get(me.party[g.aim.member]))}` : g.aim.kind === 'order' ? 'Go! (point or target)' : moveOf(s.byId.get(me.party[g.aim.member]), g.aim.slot).name;
+    shadowText(app.batch, label.toUpperCase(), p.x + 16, p.y + 14, { size: 8, color: '#ffd166' });
+    shadowText(app.batch, 'RIGHT-CLICK: CANCEL', p.x + 16, p.y + 26, { size: 8, color: '#9c95bd' });
   }
   pauseBanner(g, width);
   if (!g.menu && !g.ended && !ui.wantsKeyboard) gameInput(g, dt, hud);
@@ -1026,9 +1160,9 @@ function pauseBanner(g, width) {
     }
   } else if (sess.resumeAt && client.serverNow() < sess.resumeAt) lines = ['Resuming', `in ${Math.ceil((sess.resumeAt - client.serverNow()) / 1000)}…`];
   if (!lines) return;
-  const h = 34 + lines.length * 22, y = 100;
-  b.rect(width / 2 - 230, y, 460, h, '#0e1830ee', 6);
-  lines.forEach((t, i) => b.text(t, width / 2, y + 12 + i * 24, { size: i === 0 ? 20 : 15, weight: i === 0 ? 800 : 500, align: 'center', color: i === 0 ? '#ffd23f' : '#e6eaf2' }));
+  const h = 30 + lines.length * 20, y = 100;
+  box(width / 2 - 260, y, 520, h);
+  lines.forEach((t, i) => b.text(t.toUpperCase(), width / 2, y + 12 + i * 22, { size: i === 0 ? 16 : 8, align: 'center', color: i === 0 ? '#ffd166' : '#f4f0e6' }));
 }
 
 function gameOverlay(g) {
@@ -1037,13 +1171,13 @@ function gameOverlay(g) {
     const won = s.winner === 0;
     const title = s.over ? (s.winner < 0 ? 'Draw' : g.slot < 0 ? `${TEAM_NAMES[s.winner]} win` : won ? 'Victory!' : 'Defeat') : 'Match over';
     ui.panel('over', { w: 480, title, overlay: true }, () => {
-      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Umbral Four’s Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 14 });
+      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Umbral Four’s Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 8 });
       for (const tm of s.tamers.filter((t) => t.team === 0)) {
         ui.selectable(tamerName(g, tm), tm.id === g.tamer, { id: 't' + tm.id, right: `${tm.catches} caught · ${tm.kos} KO · ${party(s, tm).map((c) => `${critName(c)} ${c.level}`).join(', ')}` });
       }
-      ui.label(`Badges: ${s.teams[0].badges.map((v, i) => (v ? GYMS[i].badge : null)).filter(Boolean).join(', ') || 'none'}`, { dim: true, size: 13 });
-      ui.label(`Game time ${fmtTime(s.tick)} · ${DIFFICULTY[s.diff].name}`, { dim: true, size: 13 });
-      if (g.kind === 'online' && !g.result) ui.label('Waiting for the server to confirm…', { dim: true, size: 13 });
+      ui.label(`Badges: ${s.teams[0].badges.map((v, i) => (v ? GYMS[i].badge : null)).filter(Boolean).join(', ') || 'none'}`, { dim: true, size: 8 });
+      ui.label(`Game time ${fmtTime(s.tick)} · ${DIFFICULTY[s.diff].name}`, { dim: true, size: 8 });
+      if (g.kind === 'online' && !g.result) ui.label('Waiting for the server to confirm…', { dim: true, size: 8 });
       ui.row(2, () => {
         if (ui.button('Look around')) { g.ended = false; g.dismissed = true; }
         if (ui.button(isOffline(g) ? 'Menu' : 'Back to lobby', { primary: true })) {
@@ -1066,11 +1200,11 @@ function gameOverlay(g) {
       }
       if (g.slot >= 0 && !s.over && g.kind === 'online' && ui.button('Leave (a bot takes over)')) { g.sess.send(encode.surrender()); g.menu = false; }
       if (ui.button(isOffline(g) ? 'Quit to menu' : 'Leave match')) leaveMatch(g);
-      ui.label(g.slot < 0 ? '1-8: follow a tamer · D: auto camera · Tab: scores' + (g.kind === 'spectate' ? ' · P: pause · -/+: speed' : '') : CONTROLS_SHORT, { dim: true, size: 12 });
+      ui.label(g.slot < 0 ? '1-8: follow a tamer · D: auto camera · Tab: scores' + (g.kind === 'spectate' ? ' · P: pause · -/+: speed' : '') : CONTROLS_SHORT, { dim: true, size: 8 });
     });
   }
 }
-const CONTROLS_SHORT = 'Right-click: walk / your critters attack · 1-3: select critter · F: send out / recall · Q W E R: queue a move · 4-9: bag · B: shop · Tab: scores';
+const CONTROLS_SHORT = 'Right-click: walk / attack · click a card or 1-3: critter menu · Q W E R: moves · F: send out / recall · 4-9: bag · Tab: scores';
 
 function leaveMatch(g) {
   const offline = isOffline(g);
@@ -1083,9 +1217,9 @@ function leaveMatch(g) {
 
 function drawTitle(width, y) {
   const b = app.batch;
-  b.text('WILDBOUND', width / 2 + 4, y + 5, { size: 68, weight: 900, align: 'center', color: '#00000088' });
-  b.text('WILDBOUND', width / 2, y, { size: 68, weight: 900, align: 'center', color: '#ffd23f' });
-  b.text('Catch critters · win badges · break the Umbral Four’s Beacon', width / 2, y + 78, { size: 18, align: 'center', color: '#e8f0ff' });
+  b.text('WILDBOUND', width / 2 + 4, y + 5, { size: 64, weight: 900, align: 'center', color: '#00000088' });
+  b.text('WILDBOUND', width / 2, y, { size: 64, weight: 900, align: 'center', color: '#ffd23f' });
+  b.text('Catch critters · win badges · break the Umbral Four’s Beacon', width / 2, y + 78, { size: 16, align: 'center', color: '#e8f0ff' });
 }
 
 function menuScreen(width, height) {
@@ -1094,7 +1228,7 @@ function menuScreen(width, height) {
     const acc = id.account;
     ui.label(acc ? `Tamer ${acc.name}` : '', { dim: true, align: 'center' });
     if (ui.button('Play Solo (with bot allies)', { primary: true })) screen = 'solo';
-    ui.label('Co-op online · up to 4 tamers vs the Umbral Four', { dim: true, size: 13 });
+    ui.label('Co-op online · up to 4 tamers vs the Umbral Four', { dim: true, size: 8 });
     ui.row(2, () => {
       if (ui.button('Quick Co-op')) act(async () => { await client.quickMatch('coop'); screen = 'lobby'; });
       if (ui.button('Private Room')) act(async () => { await client.createRoom('coop', true); screen = 'lobby'; });
@@ -1122,16 +1256,17 @@ function starterPicker(current) {
   STARTERS.forEach((sp, i) => {
     const x = r.x + i * (w + 8), S = SPECIES[sp], on = current === i;
     const over = p.x >= x && p.x < x + w && p.y >= r.y && p.y < r.y + r.h;
-    b.rect(x, r.y, w, r.h, on ? '#2a4a7a' : over ? '#22324e' : '#18243c', 8);
-    b.rectOutline(x, r.y, w, r.h, on ? '#ffd23f' : '#7fc8ff44', on ? 2 : 1, 8);
+    ui.bevel(Math.round(x), r.y, Math.round(w), r.h, on ? PAL.hover : over ? PAL.raised : PAL.sunk, !on);
+    if (on) b.rectOutline(Math.round(x) - 1, r.y - 1, Math.round(w) + 2, r.h + 2, PAL.gold, 2);
     sprite(b, 'c' + sp, x + w / 2 - 48, r.y + 6, 96, 96, { flip: true });
-    b.text(S.name, x + w / 2, r.y + 104, { size: 14, weight: 800, align: 'center', color: '#f4f0d8' });
-    elChip(b, S.el, x + w / 2 - 25, r.y + 124);
+    b.text(S.name.toUpperCase(), x + w / 2, r.y + 106, { size: 8, align: 'center', color: PAL.text });
+    const ew = textW(ELEMENTS[S.el].name.toUpperCase(), 8) + 6;
+    elChip(b, S.el, Math.round(x + w / 2 - ew / 2), r.y + 124);
     if (over && input.pressed('Mouse0')) out = i;
   });
   const S = SPECIES[STARTERS[Math.max(0, current)]];
-  ui.label(`${S.name}: ${S.role} — ${S.blurb}`, { dim: true, size: 13 });
-  ui.label(S.moves.map((k, i) => `${KEYS[i]} ${MOVES[k].name}`).join(' · '), { size: 12, color: '#ffe680' });
+  ui.label(`${S.name}: ${S.role} — ${S.blurb}`, { dim: true, size: 8 });
+  ui.label(S.moves.map((k, i) => `${KEYS[i]} ${MOVES[k].name}`).join(' · '), { size: 8, color: '#ffe680' });
   return out;
 }
 
@@ -1145,22 +1280,22 @@ function outfitPicker(current) {
   let out = -1;
   const r = ui.alloc(92);
   const b = ui.batch, p = input.pointer, tpl = Math.floor(current / LOOKS.palettes), pal = current % LOOKS.palettes;
-  const w = (r.w - 120) / 4;
+  const w = (r.w - 120 - 18) / 4;
   for (let i = 0; i < 4; i++) {
     const x = r.x + i * (w + 6), on = tpl === i;
     const over = p.x >= x && p.x < x + w && p.y >= r.y && p.y < r.y + r.h;
-    b.rect(x, r.y, w, r.h, on ? '#2a4a7a' : over ? '#22324e' : '#18243c', 8);
-    b.rectOutline(x, r.y, w, r.h, on ? '#ffd23f' : '#7fc8ff44', on ? 2 : 1, 8);
+    ui.bevel(Math.round(x), r.y, Math.round(w), r.h, on ? PAL.hover : over ? PAL.raised : PAL.sunk, !on);
+    if (on) b.rectOutline(Math.round(x) - 1, r.y - 1, Math.round(w) + 2, r.h + 2, PAL.gold, 2);
     const look = i * LOOKS.palettes + pal, f = Math.floor(app.time * 2) % 4 === 3 ? 4 : 0;
     sprite(b, `t${look}_${f}`, x + w / 2 - 24, r.y + 4, 48, 72);
-    b.text(TEMPLATE_NAMES[i], x + w / 2, r.y + 74, { size: 11, weight: 700, align: 'center', color: '#f4f0d8' });
+    b.text(TEMPLATE_NAMES[i].toUpperCase(), x + w / 2, r.y + 78, { size: 8, align: 'center', color: PAL.text });
     if (over && input.pressed('Mouse0')) out = look;
   }
   for (let j = 0; j < 4; j++) {
     const x = r.x + r.w - 110 + (j % 2) * 56, y = r.y + 4 + Math.floor(j / 2) * 44, on = pal === j;
     const over = p.x >= x && p.x < x + 50 && p.y >= y && p.y < y + 40;
-    b.rect(x, y, 50, 40, PALETTE_COLORS[j], 6);
-    b.rectOutline(x, y, 50, 40, on ? '#ffd23f' : over ? '#ffffff' : '#00000066', on ? 3 : 1, 6);
+    ui.bevel(x, y, 50, 40, PALETTE_COLORS[j], false);
+    if (on || over) b.rectOutline(x - 1, y - 1, 52, 42, on ? PAL.gold : '#ffffff', 2);
     if (over && input.pressed('Mouse0')) out = tpl * LOOKS.palettes + j;
   }
   return out;
@@ -1168,7 +1303,7 @@ function outfitPicker(current) {
 
 function soloScreen() {
   ui.panel('solo', { w: 560, title: 'Play Solo' }, () => {
-    ui.label(`You against ${RIVALS[0].name} ${RIVALS[0].title} of the Umbral Four. Pick your first partner:`, { dim: true, size: 14 });
+    ui.label(`You against ${RIVALS[0].name} ${RIVALS[0].title} of the Umbral Four. Pick your first partner:`, { dim: true, size: 8 });
     const k = starterPicker(solo.starter);
     if (k >= 0) solo.starter = k;
     const lk = outfitPicker(solo.look);
@@ -1188,9 +1323,9 @@ function lobbyScreen() {
   const meta = room.meta || {};
   const me = room.players.find((p) => client.player && p.id === client.player.id);
   ui.panel('lobby', { w: 580, title: room.private ? `Private co-op · ${room.code}` : 'Quick Co-op' }, () => {
-    if (room.private) ui.label(`Share the code ${room.code} with your friends.`, { dim: true, size: 14 });
-    if (meta.result) ui.label(`Last match: ${meta.result.winner === 0 ? 'victory' : meta.result.winner === 1 ? 'defeat' : 'draw'} (${meta.result.reason})`, { dim: true, size: 14 });
-    ui.label(`Tamers (${room.players.length}/${room.max}) — one of the Umbral Four rises for each of you`, { size: 14, color: TEAM_COLORS[0] });
+    if (room.private) ui.label(`Share the code ${room.code} with your friends.`, { dim: true, size: 8 });
+    if (meta.result) ui.label(`Last match: ${meta.result.winner === 0 ? 'victory' : meta.result.winner === 1 ? 'defeat' : 'draw'} (${meta.result.reason})`, { dim: true, size: 8 });
+    ui.label(`Tamers (${room.players.length}/${room.max}) — one of the Umbral Four rises for each of you`, { size: 8, color: TEAM_COLORS[0] });
     for (const p of room.players) {
       const pk = (meta.picks || {})[p.id];
       const tags = [pk >= 0 ? SPECIES[STARTERS[pk]].name : 'random', p.id === meta.host ? 'host' : '', p.ready ? 'ready' : ''].filter(Boolean).join(' · ');
@@ -1203,11 +1338,11 @@ function lobbyScreen() {
       const lk = outfitPicker(lookOf(meta, me, room));
       if (lk >= 0) client.send('look', { look: lk });
       if (me.id === meta.host) ui.row(3, () => DIFFICULTY.forEach((d, i) => { if (ui.button(d.name, { primary: diff === i })) client.send('difficulty', { difficulty: i }); }));
-      else ui.label(`Difficulty: ${DIFFICULTY[diff].name} (the host chooses)`, { dim: true, size: 13 });
+      else ui.label(`Difficulty: ${DIFFICULTY[diff].name} (the host chooses)`, { dim: true, size: 8 });
     }
     if (room.phase === 'playing') ui.label('Match in progress.', { color: theme.colors.accent, align: 'center' });
-    else if (meta.countdown > 0) ui.label(`Starting in ${Math.ceil(meta.countdown)}…`, { color: theme.colors.focus, align: 'center', size: 20, weight: 800 });
-    else ui.label('Ready up to start.', { dim: true, size: 14, align: 'center' });
+    else if (meta.countdown > 0) ui.label(`Starting in ${Math.ceil(meta.countdown)}…`, { color: theme.colors.focus, align: 'center', size: 16, weight: 800 });
+    else ui.label('Ready up to start.', { dim: true, size: 8, align: 'center' });
     ui.row(me && me.id === meta.host && room.private ? 3 : 2, () => {
       if (me && room.phase === 'lobby' && ui.button(me.ready ? 'Not ready' : 'Ready', { primary: !me.ready })) client.send('ready', { ready: !me.ready });
       if (me && me.id === meta.host && room.private && room.phase === 'lobby' && ui.button('Start')) client.send('start');
@@ -1218,21 +1353,22 @@ function lobbyScreen() {
 
 function controlsScreen() {
   ui.panel('controls', { w: 640, title: 'How to Play' }, () => {
-    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Academy trainers march down the west and south lanes with their critters, and walk home to their academy when it is knocked out; destroy the Umbral Four’s two academies in a lane, then their Beacon. About 30 minutes a match.', { size: 13, dim: true });
+    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Academy trainers march down the west and south lanes with their critters, and walk home to their academy when it is knocked out; destroy the Umbral Four’s two academies in a lane, then their Beacon. About 30 minutes a match.', { size: 8, dim: true });
     const rows = [
       ['Walk / attack', 'Right-click ground / an enemy (your selected critters attack)'],
-      ['Select critters', '1 2 3 · Shift adds · ` selects all · double-tap to look'],
-      ['Send out / recall', 'F (selected) · G (all selected) — thrown at the cursor'],
-      ['Moves', 'Q W E R, then a target — queue up to three'],
+      ['Party cards', 'Click a card or press 1 2 3: moves and recall when it is near you'],
+      ['Send out', 'Click a shut orb, then the ground · F: at the cursor'],
+      ['Catch', 'Click an empty orb, then a weakened wild critter'],
+      ['Moves', 'Q W E R or the card menu, then a target — queue up to three'],
       ['Orders', 'A then click: go there / attack · H: heel · T: auto moves · S: stop'],
       ['Bag', '4-9 or click: orbs (then a wild critter), potions, revives'],
-      ['Shop and storage', 'B at a Lodge · swap critters with storage there'],
+      ['Lodges', 'The shop opens beside a Lodge (B hides it) · the healing centre at base heals critters in orbs'],
       ['Camera', 'Edges / arrows / middle-drag / wheel · Space: you · Y: lock'],
       ['Music', 'M: on / off (it changes for roaming, long grass and battles)'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
-    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 13, dim: true });
-    ui.label('Elements: moves deal 150% against elements they are strong against and 65% against resistant ones (Ember > Leaf, Tide > Ember, Leaf > Tide, Volt > Tide…). Win gym battles for badges that boost your whole team.', { size: 13, dim: true });
+    ui.label('Catching: weaken a wild critter in the long grass below 40% health, then throw an orb. Better orbs and weaker targets catch more often. Rare critters glow blue, legendaries appear at the central shrine.', { size: 8, dim: true });
+    ui.label('Elements: moves deal 150% against elements they are strong against and 65% against resistant ones (Ember > Leaf, Tide > Ember, Leaf > Tide, Volt > Tide…). Win gym battles for badges that boost your whole team.', { size: 8, dim: true });
     if (ui.button('Back') || ui.back()) screen = client.connected ? 'menu' : 'connecting';
   });
 }
@@ -1291,7 +1427,7 @@ app.run(({ dt, width, height }) => {
   if (screen === 'game' && G) {
     gameFrame(G, width, height, dt, true);
     gameOverlay(G);
-    if (showDebug) app.batch.text(`fps ${Math.round(1 / Math.max(dt, 1e-3))} ents ${G.sess.state.ents.length} tick ${G.sess.state.tick}`, 10, 10, { size: 12, color: '#9fffd0' });
+    if (showDebug) app.batch.text(`fps ${Math.round(1 / Math.max(dt, 1e-3))} ents ${G.sess.state.ents.length} tick ${G.sess.state.tick}`, 10, 10, { size: 8, color: '#9fffd0' });
   } else {
     if (screen === 'game') screen = client.connected ? 'menu' : 'connecting';
     attractFrame(width, height, dt);
@@ -1301,7 +1437,7 @@ app.run(({ dt, width, height }) => {
         ui.panel('connecting', { w: 340 }, () => {
           if (connectError) {
             ui.label('Could not connect', { weight: 800 });
-            ui.label(connectError, { dim: true, size: 14 });
+            ui.label(connectError, { dim: true, size: 8 });
             if (ui.button('Retry', { primary: true })) connect();
             if (ui.button('Play Solo (offline)')) screen = 'solo';
             if (ui.button('Watch Bots (offline)')) startSpectate();
@@ -1315,5 +1451,5 @@ app.run(({ dt, width, height }) => {
       case 'account': accountScreen(); break;
     }
   }
-  if (statusMsg) ui.panel('status', { w: 420, anchor: 'top', background: true, padding: 10 }, () => ui.label(statusMsg, { align: 'center', size: 14 }));
+  if (statusMsg) ui.panel('status', { w: 420, anchor: 'top', background: true, padding: 10 }, () => ui.label(statusMsg, { align: 'center', size: 8 }));
 });

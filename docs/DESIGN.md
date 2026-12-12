@@ -263,7 +263,8 @@ tagged with the sender's slot. For games that need no server logic.
 `PixelView` is an off-screen canvas at a fixed low resolution (e.g. 384×216),
 scaled to the screen by a whole number with nearest-neighbour filtering. Its
 `Batch2D` draws hard-edged shapes and defaults to the built-in 5×7 bitmap
-font (`font: 'pixel'`, sizes in multiples of 8). `pixelTheme` gives the UI
+font (`font: 'pixel'`, sizes in multiples of 8; capitals, digits, punctuation,
+arrows and · × — … ’). `pixelTheme` gives the UI
 bevelled, hard-shadow widgets; Brawlbit scales that theme to the view's pixel
 size so menus and the game share one pixel grid.
 
@@ -477,10 +478,29 @@ size so menus and the game share one pixel grid.
   involving it or its party in the last two seconds holds the battle tune for
   six more, standing in long grass picks the grass tune. Songs cross-fade;
   M toggles music.
-* Controls: right-click moves or orders the selected critters; 1–3 select,
-  F/G send out or recall, Q/W/E/R queue moves, 4–9 use bag items (Orbs aim at
-  wild critters), B shop, Tab scoreboard, M music. Spectating bot matches works
-  like Thornwood's.
+* Healing centre: the base Lodge is a brick-and-mint building with a flat,
+  diamond-tiled roof and a healing machine outside. A tamer who walks within
+  `HEAL_RANGE` of it has every critter in its orbs healed to full, fainted
+  ones too (`healingMachine` in the sim; bots use it the same way). The
+  `healed` event plays the machine's animation (one orb drops into the tray
+  per critter, then they flash) and, for your own tamer, a bell chime.
+* Command range: a tamer gives moves and attack/move orders only to party
+  critters within `COMMAND_RANGE` (10 tiles); the sim ignores the rest (heel
+  still works from anywhere), and the HUD greys them out as "too far".
+* Interface: the library's `pixelTheme` and pixel font throughout (menus,
+  lobby, HUD). In a match the HUD is small: a top bar (time, KOs, academies,
+  badges), the minimap, and three party cards at the bottom centre, each with
+  an orb icon that is shut while the critter is inside and open while it is
+  out. Clicking a card opens its command menu (four moves with cooldowns,
+  Recall, Auto, Heel) when the critter is near; a shut orb lets you click the
+  ground to send it out; an empty card starts orb-throw mode, which only
+  accepts wild critters. The bag sits beside the cards; the shop appears
+  only beside a Lodge (with storage at the healing centre); a small card by
+  the cursor describes whatever it is over.
+* Controls: right-click walks or orders the selected critters to attack;
+  click a card or press 1–3 for its menu, Q/W/E/R queue moves, F sends out at
+  the cursor or recalls, 4–9 use bag items, B hides the shop, Tab scoreboard,
+  M music. Spectating bot matches works like Thornwood's.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

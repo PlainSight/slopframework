@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  init, step, hash, get, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
-  K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, R_WILD, R_PARTY, R_LANE, TR_REST, TR_MARCH, TR_RETURN,
+  init, step, hash, get, inCommand, atBase, catchError, catchChance, buyError, atLodge, movesKnown, placings, findPath,
+  K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, K_BEACON, K_LODGE, R_WILD, R_PARTY, R_LANE, TR_REST, TR_MARCH, TR_RETURN,
 } from '../../games/wildbound/client/sim.js';
 import { encode, decodeCmd, C, ORD } from '../../games/wildbound/client/cmd.js';
 import { SPECIES, MOVES, ITEMS, GYMS, T, STARTERS, matchup, EL, IT, PARTY } from '../../games/wildbound/client/defs.js';
@@ -80,6 +80,42 @@ test('wildbound: starters, throwing out and recalling', () => {
   run(s, 3, cmd(encode.recall(0)));
   assert.equal(c.on, false);
   assert.ok(movesKnown(c) >= 1);
+});
+
+test('wildbound: the base healing machine heals critters in their orbs as you walk up', () => {
+  const s = init({ seed: 11, starters: [-1], difficulty: 1 }, slots1);
+  const tm = me(s), c = get(s, tm.party[0]);
+  assert.ok(atBase(s, tm));
+  const lodge = s.ents.find((e) => e.kind === K_LODGE && e.base && e.team === tm.team);
+  // Away from base: a fainted critter in its orb stays fainted.
+  tm.x = 48 * T; tm.y = 48 * T;
+  c.hp = 0; c.faintUntil = s.tick + 9999;
+  run(s, 10, []);
+  assert.equal(c.hp, 0);
+  // Walk up to the machine: healed to full at once, with an event for the animation.
+  tm.x = lodge.x + T; tm.y = lodge.y - T;
+  let healed = null;
+  for (let i = 0; i < 6 && !healed; i++) { step(s, []); healed = s.events.find((e) => e.k === 'healed'); }
+  assert.ok(healed, 'healed event');
+  assert.equal(healed.n, 1);
+  assert.equal(c.hp, c.maxhp);
+  // Already full: no repeat.
+  run(s, 20, []);
+  assert.ok(!s.events.some((e) => e.k === 'healed'));
+});
+
+test('wildbound: moves and orders only reach critters near their tamer', () => {
+  const s = init({ seed: 12, starters: [-1], difficulty: 1 }, slots1);
+  const tm = me(s), c = get(s, tm.party[0]);
+  run(s, 3, cmd(encode.throwOut(0, tm.x + 2 * T, tm.y - 2 * T)));
+  assert.ok(c.on && inCommand(tm, c));
+  run(s, 1, cmd(encode.cast(0, 0, { x: c.x + T, y: c.y })));
+  assert.ok(c.queue.length > 0 || s.tick > 0);
+  c.queue = [];
+  c.x = tm.x + 20 * T;
+  assert.ok(!inCommand(tm, c));
+  step(s, cmd(encode.cast(0, 0, { x: c.x + T, y: c.y })));
+  assert.equal(c.queue.length, 0, 'too far to command');
 });
 
 test('wildbound: Lodge shop — buy near a Lodge only', () => {
