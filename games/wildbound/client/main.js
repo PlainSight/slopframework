@@ -1,4 +1,4 @@
-// Wildbound client: menus, starter and outfit pick, solo vs the Umbral Four (offline), online
+// Wildbound client: menus, starter and outfit pick, solo vs the Finest Four (offline), online
 // co-op for up to four tamers over the lockstep relay (bots fill empty
 // places inside the sim), watching bots, the 3D view with pixel-art
 // billboards, and the interface: party cards, queued moves, bag, Lodge shop
@@ -160,7 +160,7 @@ function startSolo() {
   const sess = new LocalLockstep(wildboundSim, { params, slots, slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   endGame();
   G = newGame('solo', sess, 0, [me]);
-  pushMsg(`${RIVALS[0].name} of the Umbral Four challenges you! Catch critters in the long grass, then break their Beacon.`, '#ffe680');
+  pushMsg(`${RIVALS[0].name} of the Finest Four challenges you! Catch critters in the long grass, then break their Beacon.`, '#ffe680');
   screen = 'game';
 }
 
@@ -247,11 +247,11 @@ function onTick(g) {
         break;
       }
       case 'overtime': pushMsg('Overtime! The base Lodges stop guarding, and the Beacons crack more easily.', '#ffd23f'); sfx.tower(); break;
-      case 'tower': pushMsg(ev.team === 0 ? `Our ${['west', 'south'][ev.lane]} academy has fallen! Its trainers move to the next one.` : `Umbral ${['west', 'south'][ev.lane]} academy destroyed!`, ev.team === 0 ? '#ff8a8a' : '#8affb0'); sfx.tower(); break;
+      case 'tower': pushMsg(ev.team === 0 ? `Our ${['west', 'south'][ev.lane]} academy has fallen! Its trainers move to the next one.` : `Finest ${['west', 'south'][ev.lane]} academy destroyed!`, ev.team === 0 ? '#ff8a8a' : '#8affb0'); sfx.tower(); break;
       case 'badge': {
         const name = GYMS[ev.badge].badge;
         if (ev.team === 0) { pushMsg(`The ${name} is ours! ${GYMS[ev.badge].tip}`, '#ffd23f'); sfx.badge(); }
-        else pushMsg(`The Umbral Four won the ${name}.`, '#ffb0a0');
+        else pushMsg(`The Finest Four won the ${name}.`, '#ffb0a0');
         break;
       }
       case 'gymOpen': if (s.tick > 20) pushMsg(`${GYMS[buildMap().gyms[ev.gym].gym].name} is taking challengers again.`, '#e0d0a0'); break;
@@ -947,10 +947,10 @@ function drawHoverTip(g, b) {
     } else if (e.role !== R_WILD && e.role !== R_PARTY) hint = '';
     else if (e.role === R_PARTY && e.owner !== g.tamer) hint = 'Owned — can’t be caught';
     if (e.capture) { hint = `Catching… ${e.capture.chance}%`; hintCol = PAL.gold; }
-  } else if (e.kind === K_TAMER) { title = tamerName(g, e); sub = e.team === 1 ? `${RIVALS[e.k].title} · Umbral Four` : 'Tamer'; }
+  } else if (e.kind === K_TAMER) { title = tamerName(g, e); sub = e.team === 1 ? `${RIVALS[e.k].title} · Finest Four` : 'Tamer'; }
   else if (e.kind === K_TRAINER) {
     const c = s.byId.get(e.crit);
-    title = e.team === 0 ? 'Academy cadet' : 'Umbral heir';
+    title = e.team === 0 ? 'Academy cadet' : 'Finest heir';
     sub = e.state === TR_MARCH && c ? `with ${critName(c)} Lv ${c.level}` : e.state === TR_RETURN ? 'heading back to the academy' : 'resting';
   } else if (e.kind === K_ACADEMY) {
     const home = s.ents.filter((o) => o.kind === K_TRAINER && o.home === e.id).length;
@@ -1186,7 +1186,7 @@ function gameOverlay(g) {
     const won = s.winner === 0;
     const title = s.over ? (s.winner < 0 ? 'Draw' : g.slot < 0 ? `${TEAM_NAMES[s.winner]} win` : won ? 'Victory!' : 'Defeat') : 'Match over';
     ui.panel('over', { w: 480, title, overlay: true }, () => {
-      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Umbral Four’s Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 8 });
+      ui.label(s.over ? (s.winner < 0 ? 'Time ran out.' : won ? 'The Finest Four’s Beacon is shattered. Well played, tamers!' : 'Our Beacon has fallen.') : 'The match has ended.', { dim: true, size: 8 });
       for (const tm of s.tamers.filter((t) => t.team === 0)) {
         ui.selectable(tamerName(g, tm), tm.id === g.tamer, { id: 't' + tm.id, right: `${tm.catches} caught · ${tm.kos} KO · ${party(s, tm).map((c) => `${critName(c)} ${c.level}`).join(', ')}` });
       }
@@ -1234,7 +1234,7 @@ function drawTitle(width, y) {
   const b = app.batch;
   b.text('WILDBOUND', width / 2 + 4, y + 5, { size: 64, weight: 900, align: 'center', color: '#00000088' });
   b.text('WILDBOUND', width / 2, y, { size: 64, weight: 900, align: 'center', color: '#ffd23f' });
-  b.text('Catch critters · win badges · break the Umbral Four’s Beacon', width / 2, y + 78, { size: 16, align: 'center', color: '#e8f0ff' });
+  b.text('Catch critters · win badges · break the Finest Four’s Beacon', width / 2, y + 78, { size: 16, align: 'center', color: '#e8f0ff' });
 }
 
 function menuScreen(width, height) {
@@ -1243,7 +1243,7 @@ function menuScreen(width, height) {
     const acc = id.account;
     ui.label(acc ? `Tamer ${acc.name}` : '', { dim: true, align: 'center' });
     if (ui.button('Play Solo (with bot allies)', { primary: true })) screen = 'solo';
-    ui.label('Co-op online · up to 4 tamers vs the Umbral Four', { dim: true, size: 8 });
+    ui.label('Co-op online · up to 4 tamers vs the Finest Four', { dim: true, size: 8 });
     ui.row(2, () => {
       if (ui.button('Quick Co-op')) act(async () => { await client.quickMatch('coop'); screen = 'lobby'; });
       if (ui.button('Private Room')) act(async () => { await client.createRoom('coop', true); screen = 'lobby'; });
@@ -1318,7 +1318,7 @@ function outfitPicker(current) {
 
 function soloScreen() {
   ui.panel('solo', { w: 560, title: 'Play Solo' }, () => {
-    ui.label(`You against ${RIVALS[0].name} ${RIVALS[0].title} of the Umbral Four. Pick your first partner:`, { dim: true, size: 8 });
+    ui.label(`You against ${RIVALS[0].name} ${RIVALS[0].title} of the Finest Four. Pick your first partner:`, { dim: true, size: 8 });
     const k = starterPicker(solo.starter);
     if (k >= 0) solo.starter = k;
     const lk = outfitPicker(solo.look);
@@ -1340,7 +1340,7 @@ function lobbyScreen() {
   ui.panel('lobby', { w: 580, title: room.private ? `Private co-op · ${room.code}` : 'Quick Co-op' }, () => {
     if (room.private) ui.label(`Share the code ${room.code} with your friends.`, { dim: true, size: 8 });
     if (meta.result) ui.label(`Last match: ${meta.result.winner === 0 ? 'victory' : meta.result.winner === 1 ? 'defeat' : 'draw'} (${meta.result.reason})`, { dim: true, size: 8 });
-    ui.label(`Tamers (${room.players.length}/${room.max}) — one of the Umbral Four rises for each of you`, { size: 8, color: TEAM_COLORS[0] });
+    ui.label(`Tamers (${room.players.length}/${room.max}) — one of the Finest Four rises for each of you`, { size: 8, color: TEAM_COLORS[0] });
     for (const p of room.players) {
       const pk = (meta.picks || {})[p.id];
       const tags = [pk >= 0 ? SPECIES[STARTERS[pk]].name : 'random', p.id === meta.host ? 'host' : '', p.ready ? 'ready' : ''].filter(Boolean).join(' · ');
@@ -1368,7 +1368,7 @@ function lobbyScreen() {
 
 function controlsScreen() {
   ui.panel('controls', { w: 640, title: 'How to Play' }, () => {
-    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Academy trainers march down the west and south lanes with their critters, and walk home to their academy when it is knocked out; destroy the Umbral Four’s two academies in a lane, then their Beacon. About 30 minutes a match.', { size: 8, dim: true });
+    ui.label('You are a tamer: you carry up to three critters in orbs, send them out to fight, and call them back. Academy trainers march down the west and south lanes with their critters, and walk home to their academy when it is knocked out; destroy the Finest Four’s two academies in a lane, then their Beacon. About 30 minutes a match.', { size: 8, dim: true });
     const rows = [
       ['Walk / attack', 'Right-click ground / an enemy (your selected critters attack)'],
       ['Party cards', 'Click a card or press 1 2 3: moves and recall when it is near you'],

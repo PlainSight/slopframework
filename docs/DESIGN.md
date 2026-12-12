@@ -411,7 +411,7 @@ size so menus and the game share one pixel grid.
 
 ## Wildbound
 
-* Co-op only: room kind `coop`, 1–4 people against the Umbral Four, who field
+* Co-op only: room kind `coop`, 1–4 people against the Finest Four, who field
   one CPU tamer per player (Vesper, Morwen, Corvin, Ignatius, in that order).
   They play by the same rules and AI as everyone else and start as weak as the
   players: a first-stage critter at level 2 (`RIVALS` in `defs.js`; only Hard
@@ -438,9 +438,16 @@ size so menus and the game share one pixel grid.
   else the nearest academy of their side still standing, else the Beacon, and
   rest there (6 s) before the next call. Losing front academies therefore
   lengthens the walk and thins the lane, without ever creating or removing
-  trainers. Academies still shoot intruders from the orb in their belfry.
+  trainers. Only critters ever deal damage: academies, Beacons and base
+  Lodges do not attack (`TOWERS_ATTACK` in `defs.js`), so they are pure
+  health pools (academies 3600/5000, Beacon 10000). Fights are slow: all
+  critter damage is scaled by `DMG_PCT` (31%), so a 1v1 between two weak
+  critters lasts about 20 s; basic attacks come at most every 1.2 s, move
+  ranges are 70% of their listed values (`MOVE_RANGE_PCT`), basic attack
+  range is 1 tile melee and 3.2 tiles ranged, and wild critters chase only
+  5 tiles from home (7 for legends).
   Lane critters gain a level for each enemy academy their side has taken, and
-  from minute 40 (overtime) the base Lodges stop hurting intruders and Beacons
+  from minute 40 (overtime) Beacons
   take 50% more damage, so a match where both sides have lost every academy
   still ends.
 * Sim (`sim.js`): integer-only, 1/128 tiles, 20 ticks/s, like Thornwood. Each
@@ -462,9 +469,9 @@ size so menus and the game share one pixel grid.
   swapped for the body colour). People share one painter (`person`) driven by
   a description (hat, hair, top, legs, cape, collar...): frames 0–3 are
   standing, two walking steps and a throw (an orb raised overhead), 4–7 the
-  same from behind. Looks: 4 player templates × 4 palettes, the Umbral Four
+  same from behind. Looks: 4 player templates × 4 palettes, the Finest Four
   (dark, caped, drawn 20% larger), 4 gym leaders, cadets (cap and shorts) and
-  Umbral heirs (blazer and bow tie).
+  Finest heirs (blazer and bow tie).
 * Rendering (`render.js`): the Thornwood terrain and parts code, an
   orthographic camera from the players' base, and all characters as billboards
   through `SpriteBatch3D` (`client/src/gfx/sprites3d.js`), drawn with

@@ -425,7 +425,7 @@ const TEMPLATES = [
 export const TEMPLATE_NAMES = TEMPLATES.map((t) => t.name);
 export const PALETTE_COLORS = PALETTES.map((q) => q.a);
 
-/** The Umbral Four: dark, tall and imposing. */
+/** The Finest Four: dark, tall and imposing. */
 const RIVAL_LOOKS = [
   // Vesper: violet gown, towering collar, silver hair.
   { hat: 'none', hair: 'long', hairC: '#d8d8f0', skin: '#e8d8e8', top: 'coat', topC: '#2a1838', inner: '#8a2a8a', legs: 'gown', legC: '#1e1028', shoe: '#120a18', cape: '#1a0e24', capeIn: '#a03ab0', collar: '#3a2050', face: 'glow', eye: '#ff6ad5', gem: '#ff6ad5' },
@@ -443,7 +443,7 @@ const GYM_LOOKS = [
   { hat: 'brim', hatC: '#7a5a30', hatB: '#6fd34f', hair: 'ponytail', hairC: '#7a4a2a', skin: '#c89070', top: 'vest', topC: '#3a7a3a', inner: '#e8f0d0', legs: 'pants', legC: '#4a3a2a', shoe: '#3a2a1a' },
   { hat: 'cap', hatC: '#ffd93d', hatB: '#2a2a3a', hair: 'short', hairC: '#ffe8a0', skin: '#f4d0b0', top: 'jacket', topC: '#5a5a7a', inner: '#ffd93d', legs: 'pants', legC: '#2a2a3a', shoe: '#ffd93d' },
 ];
-/** Lane trainers: Tamer cadets (cap and shorts) and the Umbral heirs (blazer, bow tie, nose in the air). */
+/** Lane trainers: Tamer cadets (cap and shorts) and the Finest heirs (blazer, bow tie, nose in the air). */
 const CADET = { hat: 'cap', hatC: '#3a86e0', hatB: '#f2f2f2', hair: 'short', hairC: '#6a4a2a', skin: '#f4c8a0', top: 'tee', topC: '#ffd23f', inner: '#e8a020', legs: 'shorts', legC: '#3a6ac8', sock: '#f8f8f8', shoe: '#e04848' };
 const HEIR = { hat: 'none', hair: 'slick', hairC: '#f0d070', skin: '#f4d8c0', top: 'blazer', topC: '#2a2450', inner: '#f8f8f8', bow: '#c83a4a', legs: 'shorts', legC: '#8a8a98', sock: '#2a2450', shoe: '#5a3a22', face: 'smug', crest: '#ffd23f' };
 

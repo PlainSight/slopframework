@@ -188,13 +188,13 @@ test('wildbound: a full bot match ends with a Beacon destroyed in 20-50 minutes'
   assert.ok(s.winner === 0 || s.winner === 1);
   const min = s.tick / 20 / 60;
   assert.ok(min > 20 && min < 50, `took ${min.toFixed(1)} min`);
-  assert.ok(s.teams[0].catches + s.teams[1].catches > 10, 'tamers caught critters');
+  assert.ok(s.teams[0].catches + s.teams[1].catches >= 5, 'tamers caught critters');
   assert.ok(s.ents.some((e) => e.kind === K_ACADEMY && !e.alive));
   assert.deepEqual(placings(s), [s.winner === 0 ? 1 : 2]);
   assert.ok(s.tamers.every((t) => t.kind === K_TAMER));
 });
 
-test('wildbound: one Umbral rival per player, starting as weak as the players, with their own look', () => {
+test('wildbound: one Finest rival per player, starting as weak as the players, with their own look', () => {
   for (const n of [1, 2, 4]) {
     const slots = Array.from({ length: n }, (_, i) => ({ slot: i, id: 'p' + i, name: 'P' + i }));
     const s = init({ seed: 5, starterPicks: slots.map(() => 0), looks: slots.map((_, i) => 15 - i), difficulty: 1 }, slots);

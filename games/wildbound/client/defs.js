@@ -18,7 +18,7 @@ export const MAX_LEVEL = 20;
 export const MOVE_LEVELS = [1, 3, 6, 10]; // a species learns its moves at these levels
 
 export const TEAM_COLORS = ['#55b6ff', '#ff6a5a'];
-export const TEAM_NAMES = ['Tamers', 'Umbral Four'];
+export const TEAM_NAMES = ['Tamers', 'Finest Four'];
 
 /** The rival tamers, one per player (the first N play). Starters by difficulty: Relaxed, Normal, Hard.
  *  They start as weak as the players (a first-stage critter at level 2); only Hard gives them a
@@ -29,7 +29,7 @@ export const RIVALS = [
   { name: 'Corvin', title: 'the Stormcrow', starters: ['Zapbug', 'Zapbug', 'Voltail'] },
   { name: 'Ignatius', title: 'the Cinder King', starters: ['Cindermouse', 'Cindermouse', 'Emberhound'] },
 ];
-/** Tamer looks: 0-15 players (template × 4 + palette), 16-19 the Umbral Four, 20-23 gym leaders, 24/25 lane trainers. */
+/** Tamer looks: 0-15 players (template × 4 + palette), 16-19 the Finest Four, 20-23 gym leaders, 24/25 lane trainers. */
 export const LOOKS = { templates: 4, palettes: 4, rival: 16, gym: 20, cadet: 24, heir: 25 };
 
 // --- elements ------------------------------------------------------------------------------------
@@ -210,9 +210,12 @@ export const xpToNext = (L) => 80 + 70 * L;
 /** XP a defeated critter of level L gives (split among nearby enemy critters). */
 export const xpFor = (L, rarity) => Math.trunc(((24 + 12 * L) * RARITY[rarity].xp) / 100);
 
-export const MELEE_RANGE = 1.3;  // tiles (gap between bodies)
-export const RANGED_RANGE = 4.5;
+export const MELEE_RANGE = 1.0;  // tiles (gap between bodies)
+export const RANGED_RANGE = 3.2;
 export const ATTACK_CD = 1.2;    // s
+export const DMG_PCT = 31;       // all critter damage, % (two weak critters take ~20 s to settle a 1v1)
+export const MOVE_RANGE_PCT = 70; // move ranges, % of the listed values
+export const TOWERS_ATTACK = false; // academies, Beacons and base Lodges never deal damage: only critters do
 
 // --- items ---------------------------------------------------------------------------------------
 
@@ -273,8 +276,8 @@ export const ACADEMY_LEVEL = 1;  // lane critters gain a level per enemy academy
 export const OVERTIME = 40;      // minutes: base Lodges stop defending and Beacons take 50% more damage
 export const WAVE_EVERY = 30;    // s
 export const FIRST_WAVE = 20;    // s
-export const ACADEMY = { hp: [2600, 3600], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20 }; // dmgGrow per minute
-export const BEACON = { hp: 7000, def: 25, radius: 1.8, dmg: 90, range: 7 };
+export const ACADEMY = { hp: [3600, 5000], dmg: 70, dmgGrow: 6, range: 7, cd: 1.1, radius: 1.1, def: 20 }; // dmgGrow per minute
+export const BEACON = { hp: 10000, def: 25, radius: 1.8, dmg: 90, range: 7 };
 export const TAMER = { hp: 420, hpGrow: 25, spd: 25, radius: 0.35, respawn: 8, respawnGrow: 1 }; // hpGrow / respawnGrow per minute
 export const FAINT_REVIVE = (level) => 18 + level * 2;   // s in the orb before a fainted critter wakes
 export const ORB_REGEN = 3;      // % health per second while in the orb
@@ -284,7 +287,7 @@ export const BOUNTY = { lane: 15, wild: 20, wildPerLevel: 4, critter: 45, tamer:
 export const XP_RANGE = 10;      // tiles
 export const WILD_RESPAWN = 45;  // s
 export const LEGEND_FIRST = 12 * 60, LEGEND_EVERY = 8 * 60;
-// The Umbral Four's gold and experience rates (% of a player's): [at the start, at RAMP minutes and after],
+// The Finest Four's gold and experience rates (% of a player's): [at the start, at RAMP minutes and after],
 // rising linearly in between, so they start level with the players and pull ahead in the late game.
 export const DIFFICULTY = [
   { name: 'Relaxed', cpuGold: [60, 85], cpuXp: [60, 85], think: 10 },
@@ -298,6 +301,7 @@ export const CPU_RAMP = 25; // minutes
 const tiles = (v) => Math.round((v || 0) * T);
 const secs = (v) => Math.round((v || 0) * S);
 for (const [key, m] of Object.entries(MOVES)) {
+  if (m.range) m.range = (m.range * MOVE_RANGE_PCT) / 100;
   Object.assign(m, {
     key, rangeT: tiles(m.range), radiusT: tiles(m.radius), widthT: tiles(m.width), cdT: secs(m.cd), delayT: secs(m.delay),
     stunT: secs(m.stun), knockT: tiles(m.knock), durT: secs(m.dur),

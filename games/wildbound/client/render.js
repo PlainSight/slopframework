@@ -17,7 +17,7 @@ export const TEAM_RGB = TEAM_COLORS.map(hex);
 export const EL_RGB = ELEMENTS.map((e) => hex(e.color));
 /** World units per sprite pixel. */
 export const CRIT_SCALE = 1 / 24, TAMER_SCALE = 1 / 19;
-/** Sprite scale for a person: the Umbral Four loom larger, lane trainers are kids. */
+/** Sprite scale for a person: the Finest Four loom larger, lane trainers are kids. */
 export const personScale = (look) => TAMER_SCALE * (look >= LOOKS.rival && look < LOOKS.gym ? 1.2 : look >= LOOKS.cadet ? 0.8 : 1);
 // The camera looks along FWD (into the screen); RIGHT is screen right (both on the ground plane).
 const FWD = [Math.SQRT1_2, -Math.SQRT1_2], RIGHT = [Math.SQRT1_2, Math.SQRT1_2];

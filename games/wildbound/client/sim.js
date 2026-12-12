@@ -10,7 +10,7 @@ import {
   THROW_RANGE, RECALL_RANGE, COMMAND_RANGE, HEAL_RANGE, LEASH, SHOP_RANGE, GYM_LEVEL, GYM_REOPEN, BADGE_GOLD, LANE_UNITS, LANE_LEVEL, WAVE_EVERY,
   FIRST_WAVE, ACADEMY, BEACON, TAMER, FAINT_REVIVE, ORB_REGEN, START_GOLD, PASSIVE_GOLD, BOUNTY, XP_RANGE, WILD_RESPAWN,
   LEGEND_FIRST, LEGEND_EVERY, DIFFICULTY, STARTERS, SPECIES_BY_NAME, TICKS_PER_TURN, moveTarget, LANE_TRAINERS, TRAINER,
-  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP,
+  RIVALS, LOOKS, ACADEMY_LEVEL, OVERTIME, LANE_STATS, CPU_RAMP, DMG_PCT, TOWERS_ATTACK,
 } from './defs.js';
 import { buildMap } from './map.js';
 import { decodeCmd, C, ORD } from './cmd.js';
@@ -48,7 +48,7 @@ const ev = (s, o) => s.events.push(o);
 /**
  * params: {seed, starters: [species per player slot, -1 = random] or starterPicks: [index into STARTERS],
  * looks: [0-15 per slot], difficulty: 0-2, size: tamers per side (spectating; default = players)}.
- * Every player is a Tamer (team 0); the Umbral Four (team 1) field one CPU tamer per player.
+ * Every player is a Tamer (team 0); the Finest Four (team 1) field one CPU tamer per player.
  * With size above the player count, bots fill team 0 too (bot-only matches).
  */
 export function init(params, slots) {
@@ -76,7 +76,7 @@ export function init(params, slots) {
       // Looks: the player's choice, else one template each.
       const lk = slot >= 0 && p.looks ? p.looks[slot] : -1;
       let look = lk >= 0 && lk < LOOKS.rival ? lk : (k % LOOKS.templates) * LOOKS.palettes + (t === 0 && slot < 0 ? 1 : 0);
-      // The Umbral Four bring their own starters (stronger only on Hard).
+      // The Finest Four bring their own starters (stronger only on Hard).
       if (t === 1) { pick = SPECIES_BY_NAME[RIVALS[k].starters[s.diff]]; look = LOOKS.rival + k; }
       const tm = spawnTamer(s, t, k, slot, look);
       const level = 2;
@@ -365,7 +365,7 @@ function critDamage(s, src, t, pow, el) {
   const atk = div(src.atk * (100 + (s.tick < src.buffUntil ? src.buffAtk : 0)), 100);
   let def = t.def;
   if (t.kind === K_CRIT && s.tick < t.weakUntil) def = div(def * (100 - t.weakPct), 100);
-  let dmg = div(div(pow * atk, 50) * 100, 100 + 2 * def);
+  let dmg = div(div(pow * atk, 50) * DMG_PCT, 100 + 2 * def);
   const mult = t.kind === K_CRIT && el >= 0 ? matchup(el, t.el) : 100;
   // Critters hit structures a little softer; tamers are fragile.
   if (t.kind === K_ACADEMY || t.kind === K_BEACON) dmg = div(dmg * 70, 100);
@@ -411,7 +411,7 @@ function giveXP(s, e, xp) {
   if (e.level >= MAX_LEVEL) e.xp = 0;
 }
 
-/** The Umbral Four's gold or experience rate (%) now: rises from the start value to the end value over CPU_RAMP minutes. */
+/** The Finest Four's gold or experience rate (%) now: rises from the start value to the end value over CPU_RAMP minutes. */
 export function cpuRate(s, key) {
   const [a, b] = DIFFICULTY[s.diff][key], end = sec(CPU_RAMP * 60);
   return a + div((b - a) * imin(s.tick, end), end);
@@ -1035,17 +1035,17 @@ function stepLaneCritter(s, e) {
 function stepNeutralCritter(s, e) {
   if (e.dash) { stepDash(s, e); return; }
   if (stunned(s, e)) return;
-  const home = e.home, leash = e.role === R_GYM ? tiles(6.5) : tiles(e.rarity === 3 ? 10 : 8);
+  const home = e.home, leash = e.role === R_GYM ? tiles(6.5) : tiles(e.rarity === 3 ? 7 : 5);
   let t = get(s, e.aggro);
   if (t && (!targetable(s, e, t) || !within(t, home, leash + tiles(2)))) {
     // Switch to someone else on the same side who is close, else give up.
-    const alt = scan(s, e, e, tiles(5), (o) => (o.team === t?.team && (o.kind === K_CRIT || o.kind === K_TAMER) ? 0 : -1));
+    const alt = scan(s, e, e, tiles(3), (o) => (o.team === t?.team && (o.kind === K_CRIT || o.kind === K_TAMER) ? 0 : -1));
     e.aggro = alt && within(alt, home, leash) ? alt.id : 0;
     t = get(s, e.aggro);
   }
   if (e.role === R_GYM && !t && (s.tick + e.id) % 8 === 0) {
     // Gym critters challenge anyone who steps into the arena.
-    const c = scan(s, e, home, tiles(5), (o) => (o.kind === K_CRIT ? 0 : o.kind === K_TAMER ? 1 : -1));
+    const c = scan(s, e, home, tiles(3.5), (o) => (o.kind === K_CRIT ? 0 : o.kind === K_TAMER ? 1 : -1));
     if (c) { e.aggro = c.id; t = c; }
   }
   if (t) {
@@ -1090,6 +1090,7 @@ function stepTamer(s, tm) {
 }
 
 function stepTower(s, e) {
+  if (!TOWERS_ATTACK) return;
   const dmg = (e.kind === K_BEACON ? BEACON.dmg : ACADEMY.dmg) + ACADEMY.dmgGrow * minutes(s);
   const range = tiles(e.kind === K_BEACON ? BEACON.range : ACADEMY.range);
   if (s.tick < e.atkAt) return;
@@ -1125,7 +1126,7 @@ function stepLodge(s, l) {
       else heal(e, div(e.maxhp, 12));
     }
   }
-  if (l.base && minutes(s) < OVERTIME) for (const o of s.ents) {
+  if (TOWERS_ATTACK && l.base && minutes(s) < OVERTIME) for (const o of s.ents) {
     if (o.team === l.team || o.team < 0 || !isUnit(o) || !o.on || !within(o, l, tiles(9))) continue;
     hurt(s, null, o, imax(30, div(o.maxhp, 6)));
   }
