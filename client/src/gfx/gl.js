@@ -80,7 +80,7 @@ export class Shader {
         case gl.FLOAT_VEC2: gl.uniform2fv(u.loc, v); break;
         case gl.FLOAT_VEC3: gl.uniform3fv(u.loc, v); break;
         case gl.FLOAT_VEC4: gl.uniform4fv(u.loc, v); break;
-        case gl.INT: case gl.BOOL: case gl.SAMPLER_2D: case gl.SAMPLER_CUBE:
+        case gl.INT: case gl.BOOL: case gl.SAMPLER_2D: case gl.SAMPLER_CUBE: case gl.SAMPLER_2D_SHADOW:
           u.size > 1 ? gl.uniform1iv(u.loc, v) : gl.uniform1i(u.loc, typeof v === 'boolean' ? +v : v); break;
         case gl.INT_VEC2: gl.uniform2iv(u.loc, v); break;
         case gl.FLOAT_MAT3: gl.uniformMatrix3fv(u.loc, false, v); break;

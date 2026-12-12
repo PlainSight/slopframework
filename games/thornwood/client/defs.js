@@ -32,7 +32,7 @@ export const LANES = ['top', 'mid', 'bot'];
 // Ability kinds (see sim.js cast()).
 export const A = Object.freeze({
   NUKE: 'nuke',       // target enemy: damage (projectile or instant), stun, slow, execute, blink-to-target
-  LINE: 'line',       // skillshot towards a point
+  LINE: 'line',       // skill shot towards a point; `hit` picks what happens to the first enemy it meets
   AREA: 'area',       // ground target circle after a delay
   NOVA: 'nova',       // circle around the caster
   BLINK: 'blink',     // teleport to a point
@@ -50,6 +50,15 @@ export const A = Object.freeze({
  */
 // build: items a bot buys, in order (a recipe is bought whole once affordable).
 // skills: basic ability priority for bots (R is always taken when possible).
+// Skill-shot effects (A.LINE, field `hit`):
+//   pierce - passes through, hitting every enemy in its path
+//   pull   - drags the first enemy hit back to the caster
+//   blast  - explodes on the first enemy hit, damaging everything within `radius`
+//   sleep  - the first enemy hit falls asleep (a stun)
+//   knock  - hurls the first enemy hit `push` sub-tiles further along
+//   jump   - the caster steps through the shadows to the first enemy hit
+export const SHOT = Object.freeze({ PIERCE: 'pierce', PULL: 'pull', BLAST: 'blast', SLEEP: 'sleep', KNOCK: 'knock', JUMP: 'jump' });
+
 const ab = (o) => ({
   range: 0, radius: 0, width: 0, speed: 0, delay: 0, dur: [0, 0, 0], dmg: [0, 0, 0], stun: [0, 0, 0],
   slow: 0, slowDur: 0, magic: true, ...o,
@@ -64,19 +73,19 @@ export const HEROES = [
     look: 'warden',
     abilities: [
       ab({ name: 'Thorn Slam', kind: A.NOVA, radius: 330, cd: [9, 8, 7], mana: [90, 100, 110], dmg: [80, 140, 200], slow: 30, slowDur: 2, tip: 'Slams the ground: damages and slows nearby enemies.' }),
+      ab({ name: 'Vine Lash', kind: A.LINE, hit: SHOT.PULL, range: 1000, width: 70, speed: 75, cd: [16, 14, 12], mana: [100, 110, 120], dmg: [70, 120, 170], stun: [0.6, 0.8, 1], tip: 'Skill shot: a thorned vine that drags the first enemy hit back to the warden.' }),
       ab({ name: 'Barkskin', kind: A.BUFF, cd: [18, 17, 16], mana: [70, 70, 70], dur: [8, 8, 8], buff: { armor: [6, 9, 12], hpr: [40, 70, 100] }, tip: 'Bark armour: bonus armour and health regeneration.' }),
-      ab({ name: 'Bramble Charge', kind: A.CHARGE, range: 700, speed: 70, cd: [14, 13, 12], mana: [100, 100, 100], dmg: [60, 100, 140], stun: [1, 1.4, 1.8], tip: 'Charges an enemy, stunning it on impact.' }),
       ab({ name: 'Rootquake', kind: A.NOVA, radius: 460, cd: [80, 70, 60], mana: [150, 200, 250], dmg: [160, 260, 360], stun: [1.5, 2, 2.5], ult: true, tip: 'Roots erupt around the warden, stunning every enemy nearby.' }),
     ],
     build: [4, 11, 15, 12],
-    skills: [0, 2, 1],
+    skills: [1, 0, 2],
   },
   {
     name: 'Ashfeather', role: 'Marksman', melee: false, blurb: 'Swift archer of the canopy. Long range, piercing arrows, a storm to finish fights.',
     hp: 470, hpL: 70, mana: 300, manaL: 30, dmg: 46, dmgL: 5, armor: 2, armorL: 1, range: 640, bat: 32, proj: 60, ms: 19, hpr: 15, mpr: 10,
     look: 'archer',
     abilities: [
-      ab({ name: 'Piercing Arrow', kind: A.LINE, range: 1300, width: 90, speed: 90, cd: [10, 9, 8], mana: [90, 100, 110], dmg: [100, 170, 240], magic: false, pierce: true, tip: 'An arrow that pierces every enemy in a line.' }),
+      ab({ name: 'Piercing Arrow', kind: A.LINE, hit: SHOT.PIERCE, range: 1300, width: 90, speed: 90, cd: [10, 9, 8], mana: [90, 100, 110], dmg: [100, 170, 240], magic: false, slow: 25, slowDur: 1.5, tip: 'Skill shot: an arrow that pierces every enemy in a line and slows them.' }),
       ab({ name: 'Swift Draw', kind: A.BUFF, cd: [16, 15, 14], mana: [60, 60, 60], dur: [6, 6, 6], buff: { as: [40, 65, 90] }, tip: 'Greatly increased attack speed.' }),
       ab({ name: 'Feather Leap', kind: A.BLINK, range: 600, cd: [16, 14, 12], mana: [60, 60, 60], tip: 'Leaps a short distance.' }),
       ab({ name: 'Arrowstorm', kind: A.ZONE, range: 1200, radius: 400, cd: [80, 70, 60], mana: [150, 200, 250], dur: [3, 3, 3], dmg: [90, 140, 190], slow: 25, ult: true, tip: 'Arrows rain on an area: damage every second and a slow.' }),
@@ -89,7 +98,7 @@ export const HEROES = [
     hp: 450, hpL: 64, mana: 420, manaL: 46, dmg: 40, dmgL: 3, armor: 1, armorL: 1, range: 580, bat: 34, proj: 45, ms: 18, hpr: 12, mpr: 18,
     look: 'mage',
     abilities: [
-      ab({ name: 'Spark Bolt', kind: A.NUKE, range: 720, speed: 55, cd: [8, 7, 6], mana: [100, 115, 130], dmg: [110, 180, 250], stun: [0.3, 0.4, 0.5], tip: 'A bolt of living light: damage and a short stun.' }),
+      ab({ name: 'Spark Bolt', kind: A.LINE, hit: SHOT.BLAST, range: 950, width: 60, speed: 60, radius: 220, cd: [8, 7, 6], mana: [100, 115, 130], dmg: [110, 180, 250], stun: [0.3, 0.4, 0.5], tip: 'Skill shot: a bolt of living light that bursts on the first enemy it hits, damaging and stunning everything nearby.' }),
       ab({ name: 'Bramble Snare', kind: A.AREA, range: 800, radius: 260, delay: 0.5, cd: [13, 12, 11], mana: [110, 120, 130], dmg: [60, 100, 140], stun: [1, 1.3, 1.6], tip: 'Brambles burst from the ground and hold enemies in place.' }),
       ab({ name: 'Glimmer Step', kind: A.BLINK, range: 750, cd: [18, 15, 12], mana: [70, 70, 70], tip: 'Teleports a short distance.' }),
       ab({ name: 'Cataclysm', kind: A.AREA, range: 950, radius: 360, delay: 1, cd: [80, 70, 60], mana: [175, 225, 275], dmg: [280, 420, 560], ult: true, tip: 'Calls down a falling star after a moment: huge damage.' }),
@@ -104,7 +113,7 @@ export const HEROES = [
     abilities: [
       ab({ name: 'Mending Light', kind: A.HEAL, range: 720, cd: [10, 9, 8], mana: [80, 95, 110], dmg: [120, 190, 260], tip: 'Heals an ally (or yourself).' }),
       ab({ name: 'Thorn Ward', kind: A.SHIELD, range: 720, cd: [14, 13, 12], mana: [80, 80, 80], dur: [6, 6, 6], dmg: [100, 170, 240], tip: 'Shields an ally from damage.' }),
-      ab({ name: 'Sleep Spores', kind: A.AREA, range: 800, radius: 250, delay: 0.3, cd: [16, 15, 14], mana: [110, 110, 110], dmg: [40, 60, 80], stun: [1.2, 1.6, 2], tip: 'A cloud of spores puts enemies to sleep.' }),
+      ab({ name: 'Dream Seed', kind: A.LINE, hit: SHOT.SLEEP, range: 1050, width: 60, speed: 55, cd: [15, 14, 13], mana: [100, 105, 110], dmg: [50, 75, 100], stun: [1.6, 2.1, 2.6], tip: 'Skill shot: a drifting seed that puts the first enemy it touches to sleep.' }),
       ab({ name: 'Grove Sanctuary', kind: A.ZONE, radius: 460, cd: [90, 80, 70], mana: [175, 225, 275], dur: [5, 5, 5], heal: [60, 100, 140], slow: 30, self: true, ult: true, tip: 'A sacred grove grows around you: heals allies each second and slows enemies.' }),
     ],
     build: [4, 13, 15, 11],
@@ -115,7 +124,7 @@ export const HEROES = [
     hp: 600, hpL: 96, mana: 240, manaL: 22, dmg: 56, dmgL: 5, armor: 4, armorL: 1, range: 170, bat: 34, proj: 0, ms: 19, hpr: 22, mpr: 8,
     look: 'boar',
     abilities: [
-      ab({ name: 'Gore', kind: A.NUKE, range: 220, cd: [8, 7, 6], mana: [70, 75, 80], dmg: [70, 120, 170], slow: 35, slowDur: 2.5, magic: false, tip: 'A brutal tusk strike: physical damage and a slow.' }),
+      ab({ name: 'Boulder Toss', kind: A.LINE, hit: SHOT.KNOCK, range: 850, width: 80, speed: 65, push: 380, cd: [10, 9, 8], mana: [80, 85, 90], dmg: [80, 130, 180], slow: 35, slowDur: 2, magic: false, tip: 'Skill shot: a hurled boulder that knocks the first enemy hit flying, then slows it.' }),
       ab({ name: 'Frenzy', kind: A.BUFF, cd: [18, 17, 16], mana: [60, 60, 60], dur: [7, 7, 7], buff: { as: [30, 45, 60], ls: [15, 20, 25] }, tip: 'Attack speed and lifesteal.' }),
       ab({ name: 'Stampede', kind: A.DASH, range: 750, width: 130, speed: 60, cd: [14, 13, 12], mana: [90, 90, 90], dmg: [70, 110, 150], tip: 'Charges forward, trampling every enemy in the way.' }),
       ab({ name: 'Bloodrage', kind: A.BUFF, cd: [70, 60, 50], mana: [100, 100, 100], dur: [10, 10, 10], buff: { dmg: [40, 70, 100], ms: [6, 8, 10], ls: [15, 15, 15] }, ult: true, tip: 'Rage: bonus damage, speed and lifesteal.' }),
@@ -128,7 +137,7 @@ export const HEROES = [
     hp: 520, hpL: 76, mana: 280, manaL: 26, dmg: 54, dmgL: 5, armor: 3, armorL: 1, range: 170, bat: 30, proj: 0, ms: 20, hpr: 15, mpr: 10,
     look: 'shade',
     abilities: [
-      ab({ name: 'Shadow Step', kind: A.NUKE, range: 750, blink: true, cd: [12, 11, 10], mana: [80, 85, 90], dmg: [70, 120, 170], tip: 'Steps through the shadows to an enemy and strikes.' }),
+      ab({ name: 'Shadow Dagger', kind: A.LINE, hit: SHOT.JUMP, range: 950, width: 55, speed: 85, cd: [12, 11, 10], mana: [80, 85, 90], dmg: [80, 130, 180], magic: false, tip: 'Skill shot: a thrown dagger. Duskfang steps through the shadows to the first enemy it hits.' }),
       ab({ name: 'Venom Blades', kind: A.BUFF, cd: [16, 15, 14], mana: [60, 60, 60], dur: [8, 8, 8], buff: { poison: [20, 35, 50] }, tip: 'Attacks poison the target for 3 seconds.' }),
       ab({ name: 'Smoke Veil', kind: A.BUFF, cd: [18, 17, 16], mana: [70, 70, 70], dur: [4, 4, 4], buff: { evasion: [30, 40, 50], ms: [5, 7, 9] }, tip: 'Evade attacks and move faster.' }),
       ab({ name: 'Execution', kind: A.NUKE, range: 260, cd: [70, 55, 40], mana: [120, 160, 200], dmg: [150, 250, 350], execute: [25, 35, 45], ult: true, tip: 'Deals damage plus a share of the target’s missing health.' }),

@@ -207,7 +207,7 @@ function pushMsg(text, color = '#ffffff') {
 }
 
 const heroOf = (g) => (g.slot >= 0 ? g.sess.state.byId.get(g.hero) : null);
-const onScreen = (g, x, y) => { const [sx, sy] = g.view.screen(x / T, 0, y / T); return sx > -40 && sy > -40 && sx < g.view.w + 40 && sy < g.view.h + 40; };
+const onScreen = (g, x, y) => { const [sx, sy] = g.view.screenAt(x / T, 0, y / T); return sx > -40 && sy > -40 && sx < g.view.w + 40 && sy < g.view.h + 40; };
 const viewerTeam = (g) => (g.slot >= 0 ? g.team : g.watchTeam);
 function send(g, data) {
   if (g.slot < 0 || g.disconnected || g.sess.paused || g.sess.state.over) return;
@@ -226,7 +226,7 @@ function pick(g, px, py, filter) {
     if (filter && !filter(e)) continue;
     const x = (e.px + (e.x - e.px) * a) / T, z = (e.py + (e.y - e.py) * a) / T;
     const hgt = entHeight(e);
-    const [sx, sy] = v.screen(x, hgt * 0.5, z);
+    const [sx, sy] = v.screen(x, scene.gy(x, z) + hgt * 0.5, z);
     const rx = ppt * ((e.radius / T) * 1.3 + 0.25), ry = Math.max(rx, ppt * hgt * 0.55);
     const dx = (px - sx) / rx, dy = (py - sy) / ry, d = dx * dx + dy * dy;
     if (d < 1 && d < bd) { bd = d; best = e; }
@@ -331,6 +331,10 @@ function finishAim(g, me, px, py, wx, wy) {
   } else if (mode === 'ally') {
     const t = pick(g, px, py, (e) => e.team === me.team && e.kind === K_HERO);
     send(g, encode.cast(aim.slot, t ? t.id : me.id));
+  } else if (ab.kind === A.LINE) {
+    // Skill shots fly along the ground: with the cursor on an enemy's body, aim at its feet.
+    const t = pick(g, px, py, (e) => e.team !== me.team && e.kind <= K_NEUTRAL);
+    send(g, encode.cast(aim.slot, t ? { x: t.x, y: t.y } : { x: wx, y: wy }));
   } else send(g, encode.cast(aim.slot, { x: wx, y: wy }));
 }
 
@@ -658,7 +662,7 @@ function drawBars(g) {
     if (!e.alive || e.kind === K_FOUNTAIN) continue;
     if (vt >= 0 && e.team !== vt && e.kind <= K_NEUTRAL && !g.fog.sees(e.x, e.y)) continue;
     const x = (e.px + (e.x - e.px) * a) / T, z = (e.py + (e.y - e.py) * a) / T;
-    const [sx, sy] = v.screen(x, entHeight(e) + 0.25, z);
+    const [sx, sy] = v.screen(x, scene.gy(x, z) + entHeight(e) + 0.25, z);
     if (sx < -60 || sy < -60 || sx > v.w + 60 || sy > v.h + 60) continue;
     const hero = e.kind === K_HERO, big = e.kind >= K_TOWER;
     const w = (hero ? 1.4 : big ? 2.2 : 0.8) * ppt * 0.9, h = hero ? 8 : big ? 7 : 4;
@@ -686,7 +690,7 @@ function drawBars(g) {
   // Order markers.
   g.markers = g.markers.filter((m) => app.time - m.t < 0.5);
   for (const m of g.markers) {
-    const k = (app.time - m.t) / 0.5, [sx, sy] = v.screen(m.x / T, 0.05, m.y / T);
+    const k = (app.time - m.t) / 0.5, [sx, sy] = v.screenAt(m.x / T, 0.05, m.y / T);
     b.ring(sx, sy, (1 - k) * 16 + 4, `rgba(${m.c.map((c) => Math.round(c * 255)).join(',')},${1 - k})`, 2.5);
   }
 }
@@ -702,16 +706,23 @@ function gameFrame(g, width, height, dt, interactive) {
   }
   // Ability aim preview.
   const me = heroOf(g);
-  let targeting = null, range = 0;
+  let targeting = null, range = 0, aimLine = null;
   if (interactive && me && g.aim && g.aim.slot !== undefined) {
     const ab = HEROES[me.type].abilities[g.aim.slot];
     range = ab.range;
     const gp = g.view.ground(input.pointer.x, input.pointer.y);
-    if (gp && (ab.radius && targetMode(ab) === 'point')) targeting = { x: gp[0], y: gp[1], r: ab.radius / T, color: CAST_COLORS[me.type] };
+    if (gp && ab.kind === A.LINE) {
+      // Skill shot: show its path from the hero towards the cursor (or the enemy under it), at full range.
+      const t = pick(g, input.pointer.x, input.pointer.y, (e) => e.team !== me.team && e.kind <= K_NEUTRAL);
+      const ax = t ? t.x / T : gp[0], az = t ? t.y / T : gp[1];
+      const hx = me.x / T, hz = me.y / T, dx = ax - hx, dz = az - hz, d = Math.hypot(dx, dz) || 1;
+      aimLine = { x: hx, z: hz, dx: dx / d, dz: dz / d, len: ab.range / T, width: ab.width / T, color: CAST_COLORS[me.type] };
+      range = 0;
+    } else if (gp && (ab.radius && targetMode(ab) === 'point')) targeting = { x: gp[0], y: gp[1], r: ab.radius / T, color: CAST_COLORS[me.type] };
     if (ab.self && ab.radius) targeting = { x: me.x / T, y: me.y / T, r: ab.radius / T, color: CAST_COLORS[me.type] };
   } else if (interactive && me && g.aim && g.aim.attack) range = HEROES[me.type].range + me.radius;
   app.batch.flush();
-  scene.draw(r3d, s, g.view, { fog: g.fog, alpha: g.sess.alpha, tick: s.tick, now: app.time, dt, sel: g.sel, hover: g.hover, myHero: g.hero, targeting, range });
+  scene.draw(r3d, s, g.view, { fog: g.fog, alpha: g.sess.alpha, tick: s.tick, now: app.time, dt, sel: g.sel, hover: g.hover, myHero: g.hero, targeting, range, aimLine });
   drawBars(g);
   if (!interactive) return;
   if (g.sess.catchingUp && !g.disconnected) {
@@ -983,7 +994,7 @@ function attractFrame(width, height, dt) {
 // --- main loop -------------------------------------------------------------------------------------------
 
 /** @type {any} */ (window).__thornwood = {
-  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, startCPU, skirmish, encode, scene,
+  client, get G() { return G; }, get attract() { return attract; }, get screen() { return screen; }, startCPU, skirmish, encode, scene, defs: { HEROES },
 };
 
 connect();

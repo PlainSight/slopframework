@@ -4,7 +4,7 @@
 // this on the same command stream; the server never does. Bots run inside the
 // sim, so they behave identically everywhere and work online too.
 import {
-  T, S, MAP, HEROES, ITEMS, CREEPS, NEUTRALS, TOWER, CORE, FOUNTAIN, WAVE, A,
+  T, S, MAP, HEROES, ITEMS, CREEPS, NEUTRALS, TOWER, CORE, FOUNTAIN, WAVE, A, SHOT,
   XP_LEVELS, MAX_LEVEL, ITEM_SLOTS, TEAM_SIZE, START_GOLD, PASSIVE_GOLD_TICKS, WAVE_EVERY, FIRST_WAVE,
   SHOP_RANGE, XP_RANGE, RESPAWN, SELL_PCT, CAMP_RESPAWN, LEASH, TICKS_PER_TURN,
 } from './defs.js';
@@ -448,7 +448,7 @@ function kill(s, t, src) {
   } else if (t.kind === K_HERO) {
     t.deaths++;
     t.respawnAt = s.tick + RESPAWN(t.level);
-    t.order = { t: O_IDLE }; t.path = null; t.dash = null; t.buffs = []; t.shield = 0;
+    t.order = { t: O_IDLE }; t.path = null; t.dash = null; t.knock = null; t.buffs = []; t.shield = 0;
     const team = 1 - t.team;
     s.teams[team].kills++;
     let k = killer && killer.team === team ? killer : null;
@@ -606,20 +606,69 @@ function stepProjectiles(s) {
   s.projs = keep;
 }
 
+/** Skill shots: fly straight; pierce, or stop at the first enemy and apply the shot's effect. */
 function stepLine(s, p) {
   const src = get(s, p.src) || null;
   const step = imin(p.speed, p.left);
   p.x += div(p.dx * step, 1024); p.y += div(p.dy * step, 1024); p.left -= step;
   for (const e of s.ents) {
-    if (!e.alive || !isUnit(e) || e.team === p.team || p.hit.includes(e.id)) continue;
+    if (!e.alive || !isUnit(e) || e.team === p.team || p.hits.includes(e.id)) continue;
     const r = p.width + e.radius;
     if (dist2(e, p) > r * r) continue;
-    p.hit.push(e.id);
-    damage(s, src, e, p.dmg, p.magic);
-    if (p.slow) slow(s, e, p.slow, p.slowDur);
-    if (!p.pierce) return false;
+    p.hits.push(e.id);
+    if (p.effect === SHOT.PIERCE) { spellHit(s, src, e, p.sp); continue; }
+    shotHit(s, src, e, p);
+    return false;
   }
   return p.left > 0;
+}
+
+function shotHit(s, src, e, p) {
+  ev(s, { k: 'shot', effect: p.effect, x: e.x, y: e.y, hero: p.type, id: e.id, r: p.radius });
+  switch (p.effect) {
+    case SHOT.BLAST: burst(s, src, e.x, e.y, p.radius, p.sp); break;
+    case SHOT.PULL: {
+      spellHit(s, src, e, p.sp);
+      if (!src || !src.alive || !e.alive) break;
+      const d = dist(src, e) || 1, back = src.radius + e.radius + 20;
+      if (d <= back) break;
+      const tx = src.x + div((e.x - src.x) * back, d), ty = src.y + div((e.y - src.y) * back, d);
+      knock(s, e, tx, ty, 90, p.sp.stun);
+      break;
+    }
+    case SHOT.KNOCK:
+      spellHit(s, src, e, p.sp);
+      if (e.alive) knock(s, e, e.x + div(p.dx * p.push, 1024), e.y + div(p.dy * p.push, 1024), 55, 0);
+      break;
+    case SHOT.JUMP: {
+      spellHit(s, src, e, p.sp);
+      if (!src || !src.alive || !e.alive || stunned(src)) break;
+      // Land just past the target, facing it.
+      const back = e.radius + src.radius + 10;
+      const [bx, by] = openNear(e.x + div(p.dx * back, 1024), e.y + div(p.dy * back, 1024));
+      ev(s, { k: 'blink', id: src.id, x0: src.x, y0: src.y, x: bx, y: by });
+      src.x = src.px = bx; src.y = src.py = by; src.path = null; src.dash = null;
+      if (canAttack(s, src, e)) src.order = { t: O_ATTACK, target: e.id };
+      break;
+    }
+    default: spellHit(s, src, e, p.sp); // SHOT.SLEEP: the stun is the sleep
+  }
+  if (src && src.kind === K_HERO && e.kind === K_HERO) heroAggro(s, src, e);
+}
+
+/** Forced movement (pulls, knock-backs): the unit slides to (x, y) and can't act until it lands, plus `after` ticks. */
+function knock(s, e, x, y, speed, after) {
+  const d = isqrt((x - e.x) * (x - e.x) + (y - e.y) * (y - e.y));
+  const ticks = div(d + speed - 1, speed);
+  e.knock = { x, y, speed, until: s.tick + ticks + 2 };
+  e.dash = null; e.path = null;
+  stun(s, e, ticks + after);
+}
+
+function stepKnock(s, e) {
+  const k = e.knock;
+  const ox = e.x, oy = e.y;
+  if (stepTowards(e, k.x, k.y, k.speed) || s.tick >= k.until || (e.x === ox && e.y === oy)) e.knock = null;
 }
 
 // --- abilities ---------------------------------------------------------------------------------
@@ -697,7 +746,10 @@ function doCast(s, h, slot, tg) {
     }
     case A.LINE: {
       const dx = tx - h.x, dy = ty - h.y, d = isqrt(dx * dx + dy * dy) || 1;
-      s.projs.push({ line: true, x: h.x, y: h.y, z: 100, dx: div(dx * 1024, d), dy: div(dy * 1024, d), left: ab.range, speed: ab.speed, width: ab.width, dmg, magic: ab.magic, slow: ab.slow, slowDur: sec(ab.slowDur), pierce: !!ab.pierce, hit: [], src: h.id, team: h.team, kind: K_HERO, type: h.type, slot });
+      s.projs.push({
+        line: true, x: h.x, y: h.y, z: 100, dx: div(dx * 1024, d), dy: div(dy * 1024, d), left: ab.range, speed: ab.speed, width: ab.width,
+        effect: ab.hit || SHOT.PIERCE, sp, radius: ab.radius, push: ab.push || 0, hits: [], src: h.id, team: h.team, kind: K_HERO, type: h.type, slot,
+      });
       break;
     }
     case A.AREA:
@@ -1114,6 +1166,7 @@ function stepStatus(s, e) {
     if (changed) e.buffs = e.buffs.filter((b) => s.tick < b.until);
   }
   if (e.shield && s.tick >= e.shieldUntil) e.shield = 0;
+  if (e.knock) stepKnock(s, e);
   if (e.kind === K_HERO && e.alive) {
     refreshStats(e);
     e.hpAcc += e.st.hpr;
@@ -1126,7 +1179,7 @@ function stepStatus(s, e) {
 
 /** Push overlapping units apart a little (not into trees). */
 function separate(s) {
-  const us = s.ents.filter((e) => e.alive && isUnit(e) && !e.dash);
+  const us = s.ents.filter((e) => e.alive && isUnit(e) && !e.dash && !e.knock);
   for (let i = 0; i < us.length; i++) {
     const a = us[i];
     for (let j = i + 1; j < us.length; j++) {

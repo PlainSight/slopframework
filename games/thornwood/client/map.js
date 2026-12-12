@@ -76,6 +76,8 @@ function noise(x, y, scale, seed) {
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
 export const cellNoise = hash2;
+/** Smooth value noise in 0..1 (scale = feature size in tiles). */
+export const smoothNoise = noise;
 
 let cached = null;
 

@@ -13,7 +13,8 @@ layout(location=6) in vec4 aIColor;  // instance colour
 layout(location=7) in vec4 aIRot;    // instance euler xyz
 uniform mat4 uViewProj;
 uniform mat4 uModel;
-out vec3 vNormal; out vec4 vColor; out vec2 vUv; out vec3 vWorld; out float vEmissive;
+uniform mat4 uShadowVP;
+out vec3 vNormal; out vec4 vColor; out vec2 vUv; out vec3 vWorld; out float vEmissive; out vec4 vShadow;
 mat3 euler(vec3 r) {
   vec3 c = cos(r), s = sin(r);
   return mat3(
@@ -30,11 +31,15 @@ void main() {
   vColor = aColor * aIColor;
   vUv = aUv;
   vEmissive = aIPos.w;
+  vShadow = uShadowVP * world;
   gl_Position = uViewProj * world;
 }`;
 
+// Shadow pass: depth only.
+const FS_DEPTH = `void main() {}`;
+
 const FS = `
-in vec3 vNormal; in vec4 vColor; in vec2 vUv; in vec3 vWorld; in float vEmissive;
+in vec3 vNormal; in vec4 vColor; in vec2 vUv; in vec3 vWorld; in float vEmissive; in vec4 vShadow;
 uniform vec4 uColor;
 uniform float uEmissive;
 uniform vec3 uLightDir;
@@ -47,7 +52,20 @@ uniform vec3 uCamPos;
 uniform bool uUseTex;
 uniform bool uUnlit;
 uniform sampler2D uTex;
+uniform bool uShadowOn;
+uniform float uShadowSoft;   // texel size of the shadow map
+uniform float uShadowDark;   // 0 = shadows only remove direct light; 1 = also dim ambient fully
+uniform highp sampler2DShadow uShadowMap;
 out vec4 fragColor;
+float shadowAt(vec3 n) {
+  vec3 p = vShadow.xyz / vShadow.w * 0.5 + 0.5;
+  if (p.x <= 0.0 || p.y <= 0.0 || p.x >= 1.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
+  float bias = mix(0.0025, 0.0006, clamp(dot(n, -uLightDir), 0.0, 1.0));
+  float s = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
+    s += texture(uShadowMap, vec3(p.xy + vec2(float(x), float(y)) * uShadowSoft, p.z - bias));
+  return s / 9.0;
+}
 void main() {
   vec4 base = uColor * vColor;
   if (uUseTex) base *= texture(uTex, vUv);
@@ -58,6 +76,11 @@ void main() {
   } else {
     float diff = max(dot(n, -uLightDir), 0.0);
     vec3 amb = mix(uGround, uSky, n.y * 0.5 + 0.5);
+    if (uShadowOn) {
+      float sh = shadowAt(n);
+      diff *= sh;
+      amb *= mix(1.0, sh, uShadowDark);
+    }
     lit = base.rgb * (amb + uLightColor * diff);
   }
   lit += base.rgb * (uEmissive + vEmissive);
@@ -72,7 +95,10 @@ void main() {
  * @typedef {{positions: ArrayLike<number>, normals?: ArrayLike<number>, colors?: ArrayLike<number>,
  *   uvs?: ArrayLike<number>, indices?: ArrayLike<number>, dynamic?: boolean}} MeshData
  * @typedef {{color?: import('./color.js').ColorLike, emissive?: number, texture?: import('./gl.js').Texture,
- *   unlit?: boolean, transparent?: boolean, cull?: boolean, depthWrite?: boolean, additive?: boolean}} Material
+ *   unlit?: boolean, transparent?: boolean, cull?: boolean, depthWrite?: boolean, additive?: boolean,
+ *   castShadow?: boolean, receiveShadow?: boolean}} Material
+ * castShadow defaults to true for opaque lit materials and false for transparent, additive or unlit ones;
+ * receiveShadow defaults to true.
  */
 
 /** GPU mesh with optional per-instance data. */
@@ -270,7 +296,8 @@ export class Camera {
 const IDENTITY = mat4.create();
 
 /**
- * Forward renderer: hemisphere ambient + one directional light + fog.
+ * Forward renderer: hemisphere ambient + one directional light + fog, with
+ * optional shadow mapping for the directional light.
  * @example
  * r3d.begin(camera, aspect);
  * r3d.draw(cube, mat4.fromTRS(m, [0, 1, 0], [0, t, 0]), { color: '#f80' });
@@ -285,6 +312,94 @@ export class Renderer3D {
     this.ambient = { sky: [0.35, 0.38, 0.45], ground: [0.12, 0.1, 0.1] };
     this.fog = { color: [0.05, 0.05, 0.08], near: 0, far: 0 };
     this.camera = null;
+    /** Shadow settings: darkness 0..1 also dims ambient light in shadow. */
+    this.shadow = { darkness: 0.45 };
+    /** @type {{fbo: WebGLFramebuffer, tex: WebGLTexture, size: number, viewProj: Float32Array, valid: boolean} | null} */
+    this._shadow = null;
+    this._shadowPass = false;
+    this._depth = null;
+    // A 1×1 depth texture keeps the shadow sampler valid while shadows are off.
+    this._noShadow = this._depthTexture(1);
+  }
+
+  _depthTexture(size) {
+    const gl = this.gl, tex = /** @type {WebGLTexture} */ (gl.createTexture());
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  /**
+   * Turn on shadows from the directional light (a depth map of size×size).
+   * Each frame, render casters between beginShadows() and endShadows()
+   * before begin(); draws in that pass only write depth.
+   * @param {{size?: number, darkness?: number}} [opts]
+   */
+  enableShadows(opts = {}) {
+    const gl = this.gl, size = opts.size || 2048;
+    if (opts.darkness !== undefined) this.shadow.darkness = opts.darkness;
+    if (this._shadow && this._shadow.size === size) return this;
+    const tex = this._depthTexture(size);
+    const fbo = /** @type {WebGLFramebuffer} */ (gl.createFramebuffer());
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!this._depth) this._depth = new Shader(gl, VS, FS_DEPTH);
+    this._shadow = { fbo, tex, size, viewProj: mat4.create(), valid: false };
+    return this;
+  }
+
+  /**
+   * Start the shadow pass: the light's view covers a sphere of `radius`
+   * world units around `center`. Snapped to shadow-map texels, so shadows
+   * don't shimmer while the camera moves.
+   * @param {number[]} center @param {number} radius
+   */
+  beginShadows(center, radius) {
+    const sh = this._shadow;
+    if (!sh) throw new Error('beginShadows: call enableShadows() first');
+    const gl = this.gl, d = this.light.dir;
+    const eye = [center[0] - d[0] * radius * 2, center[1] - d[1] * radius * 2, center[2] - d[2] * radius * 2];
+    const up = Math.abs(d[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+    const view = mat4.lookAt(mat4.create(), eye, center, up);
+    const proj = mat4.ortho(mat4.create(), -radius, radius, -radius, radius, 0.01, radius * 4);
+    const vp = mat4.multiply(sh.viewProj, proj, view);
+    // Snap the world origin to a whole texel.
+    const half = sh.size / 2, ox = vp[12] * half, oy = vp[13] * half;
+    proj[12] += (Math.round(ox) - ox) / half; proj[13] += (Math.round(oy) - oy) / half;
+    mat4.multiply(sh.viewProj, proj, view);
+    this._viewport = /** @type {Int32Array} */ (gl.getParameter(gl.VIEWPORT));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sh.fbo);
+    gl.viewport(0, 0, sh.size, sh.size);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 3);
+    /** @type {Shader} */ (this._depth).use().set({ uViewProj: sh.viewProj, uShadowVP: sh.viewProj });
+    this._shadowPass = true;
+    return this;
+  }
+
+  endShadows() {
+    const gl = this.gl, v = this._viewport;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (v) gl.viewport(v[0], v[1], v[2], v[3]);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    this._shadowPass = false;
+    if (this._shadow) this._shadow.valid = true;
+    return this;
   }
 
   /** @param {Camera} camera @param {number} aspect */
@@ -293,18 +408,36 @@ export class Renderer3D {
     this.camera = camera.update(aspect);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
+    const sh = this._shadow && this._shadow.valid ? this._shadow : null;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, sh ? sh.tex : this._noShadow);
+    gl.activeTexture(gl.TEXTURE0);
     this.shader.use().set({
       uViewProj: camera.viewProj, uLightDir: this.light.dir, uLightColor: this.light.color,
       uSky: this.ambient.sky, uGround: this.ambient.ground, uFogColor: this.fog.color,
       uFog: [this.fog.near, this.fog.far], uCamPos: camera.position, uTex: 0,
+      uShadowMap: 1, uShadowVP: sh ? sh.viewProj : IDENTITY, uShadowOn: !!sh,
+      uShadowSoft: sh ? 1 / sh.size : 0, uShadowDark: this.shadow.darkness,
     });
+    this._shadowsOn = !!sh;
+    if (sh) sh.valid = false; // the next frame needs a fresh shadow pass
     return this;
+  }
+
+  /** In the shadow pass: should this material cast? Sets the model matrix if so. */
+  _caster(m, model) {
+    if (!(m.castShadow ?? !(m.transparent || m.additive || m.unlit))) return false;
+    const gl = this.gl;
+    /** @type {Shader} */ (this._depth).set({ uModel: model });
+    if (m.cull === false) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
+    return true;
   }
 
   /** @param {Material} m */
   _material(m, model) {
     const gl = this.gl;
     this.shader.set({
+      uShadowOn: this._shadowsOn && m.receiveShadow !== false,
       uModel: model, uColor: rgba(m.color || '#ffffff'), uEmissive: m.emissive || 0,
       uUseTex: !!m.texture, uUnlit: !!m.unlit,
     });
@@ -329,7 +462,7 @@ export class Renderer3D {
    */
   draw(mesh, model = IDENTITY, material = {}) {
     const gl = this.gl;
-    this._material(material, model);
+    if (this._shadowPass) { if (!this._caster(material, model)) return; } else this._material(material, model);
     gl.bindVertexArray(mesh.vao);
     this._defaults(mesh);
     if (mesh.instanceBuffer) for (let i = 4; i < 8; i++) gl.disableVertexAttribArray(i);
@@ -350,7 +483,7 @@ export class Renderer3D {
   drawInstanced(mesh, material = {}, model = IDENTITY) {
     if (!mesh.instanceCount) return;
     const gl = this.gl;
-    this._material(material, model);
+    if (this._shadowPass) { if (!this._caster(material, model)) return; } else this._material(material, model);
     gl.bindVertexArray(mesh.vao);
     this._defaults(mesh);
     if (mesh.indexed) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0, mesh.instanceCount);

@@ -1,10 +1,12 @@
 // Thornwood renderer: an orthographic isometric camera over a low-poly
-// forest. Terrain is one vertex-coloured grid (the river bed sits lower, under
-// a translucent water plane); trees and bushes are instanced; characters are
-// part rigs from models.js; fog of war is a dark translucent grid on top.
+// forest. Terrain is a faceted height field (terrain.js: the river runs in a
+// sunken bed under translucent water, the forest rolls into hills); trees and
+// bushes are instanced; characters are part rigs from models.js; the sun casts
+// shadow-mapped shadows; fog of war is a dark translucent grid on top.
 import { Mesh, MeshBuilder, Camera } from '../lib/slop/index.js';
 import { T, MAP, HEROES, CREEPS, NEUTRALS, TEAM_COLORS, TOWER } from './defs.js';
-import { buildMap, cellNoise, C_LANE, C_RIVER, C_BASE, C_CLEARING, B_TREE } from './map.js';
+import { buildMap, cellNoise, C_RIVER, C_CLEARING, B_TREE } from './map.js';
+import { Heights, terrainData, MARGIN, WATER } from './terrain.js';
 import { K_HERO, K_CREEP, K_NEUTRAL, K_TOWER, K_CORE, K_FOUNTAIN } from './sim.js';
 import { PartBatch, makeModels } from './models.js';
 
@@ -24,6 +26,8 @@ export class View {
     this.team = 0;
     this.pitch = 48 * Math.PI / 180;
     this.w = 1; this.h = 1;
+    /** Ground height at (x, z), for picking; set by the scene. @type {(x: number, z: number) => number} */
+    this.heightAt = () => 0;
   }
   /** Horizontal forward direction (towards the enemy) in world xz. */
   get fwd() { return this.team === 0 ? [Math.SQRT1_2, -Math.SQRT1_2] : [-Math.SQRT1_2, Math.SQRT1_2]; }
@@ -39,9 +43,17 @@ export class View {
   ground(px, py) {
     const r = this.cam.ray((px / this.w) * 2 - 1, 1 - (py / this.h) * 2);
     if (Math.abs(r.dir[1]) < 1e-5) return null;
-    const t = -r.origin[1] / r.dir[1];
+    // Intersect the height field: start on the y = 0 plane and settle onto the
+    // terrain (gentle slopes under a steep view converge in a few steps).
+    let t = -r.origin[1] / r.dir[1], x = 0, z = 0;
+    for (let i = 0; i < 6; i++) {
+      x = r.origin[0] + r.dir[0] * t; z = r.origin[2] + r.dir[2] * t;
+      t = (this.heightAt(x, z) - r.origin[1]) / r.dir[1];
+    }
     return [r.origin[0] + r.dir[0] * t, r.origin[2] + r.dir[2] * t];
   }
+  /** World point on the ground (+ height above it) → screen pixels. */
+  screenAt(x, h, z) { return this.screen(x, this.heightAt(x, z) + h, z); }
   /** World point → screen pixels. */
   screen(x, y, z) {
     const p = this.cam.project(x, y, z);
@@ -87,54 +99,11 @@ export class Fog {
 
 // --- static world meshes ---------------------------------------------------------------------------
 
-function vertexHeight(map, x, y) {
-  // Average depth of the four cells around a grid vertex: river cells sink.
-  let h = 0;
-  for (const [dx, dy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
-    const cx = Math.min(N - 1, Math.max(0, x + dx)), cy = Math.min(N - 1, Math.max(0, y + dy));
-    if (map.kind[cy * N + cx] === C_RIVER) h -= 0.11;
-  }
-  return h;
-}
-
-const GRASS = [[0.30, 0.52, 0.22], [0.36, 0.58, 0.24], [0.26, 0.46, 0.2]];
-function cellColor(map, i) {
-  const x = i % N, y = (i / N) | 0, n = cellNoise(x, y, 5);
-  const g = GRASS[(n * 3) | 0];
-  switch (map.kind[i]) {
-    case C_LANE: return [0.62 + n * 0.06, 0.5 + n * 0.05, 0.33];
-    case C_RIVER: return [0.2, 0.36, 0.42];
-    case C_BASE: return [0.4 + n * 0.05, 0.39 + n * 0.04, 0.34];
-    case C_CLEARING: return [0.42 + n * 0.05, 0.5, 0.26];
-  }
-  if (map.blocked[i] === B_TREE) return [g[0] * 0.75, g[1] * 0.75, g[2] * 0.7];
-  return g;
-}
-
-function buildTerrain(gl, map) {
+function buildFogMesh(gl, H) {
   const positions = [], normals = [], colors = [], indices = [];
   for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) {
-    positions.push(x, vertexHeight(map, x, y), y);
-    normals.push(0, 1, 0);
-    let r = 0, g = 0, b = 0, n = 0;
-    for (const [dx, dy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
-      const cx = x + dx, cy = y + dy;
-      if (cx < 0 || cy < 0 || cx >= N || cy >= N) continue;
-      const c = cellColor(map, cy * N + cx);
-      r += c[0]; g += c[1]; b += c[2]; n++;
-    }
-    colors.push(r / n, g / n, b / n, 1);
+    positions.push(x, Math.max(WATER, H.vertex(x, y)) + 0.05, y); normals.push(0, 1, 0); colors.push(0.02, 0.03, 0.06, 0);
   }
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const a = y * (N + 1) + x, b = a + 1, c = a + N + 1, d = c + 1;
-    indices.push(a, c, b, b, c, d);
-  }
-  return new Mesh(gl, { positions, normals, colors, indices });
-}
-
-function buildFogMesh(gl) {
-  const positions = [], normals = [], colors = [], indices = [];
-  for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) { positions.push(x, 0.04, y); normals.push(0, 1, 0); colors.push(0.02, 0.03, 0.06, 0); }
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const a = y * (N + 1) + x, b = a + 1, c = a + N + 1, d = c + 1;
     indices.push(a, c, b, b, c, d);
@@ -190,9 +159,9 @@ function buildTreeMeshes(gl) {
 }
 
 /** Per-cell decoration list: trees on blocked cells, bushes/flowers/rocks on open grass. */
-function buildDecor(map) {
+function buildDecor(map, H) {
   const items = [];
-  const M = 14; // forest beyond the playable edge
+  const M = MARGIN; // forest beyond the playable edge
   for (let y = -M; y < N + M; y++) for (let x = -M; x < N + M; x++) {
     const inside = x >= 0 && y >= 0 && x < N && y < N;
     const i = inside ? y * N + x : -1, n = cellNoise(x, y, 77), n2 = cellNoise(x, y, 91), n3 = cellNoise(x, y, 13);
@@ -211,6 +180,7 @@ function buildDecor(map) {
       else if (n > 0.75) items.push({ kind: 'shroom', x: x + 0.5 + jx, y: y + 0.5 + jy, s: 1 + n2, r: n3 * 6.28, tint: 1, cell: i });
     }
   }
+  for (const d of items) d.h = H.at(d.x, d.y) - 0.05;
   return items;
 }
 
@@ -224,30 +194,32 @@ export class Scene {
   constructor(gl) {
     this.gl = gl;
     this.map = buildMap();
-    this.terrain = buildTerrain(gl, this.map);
+    this.H = new Heights(this.map);
+    this.terrain = new Mesh(gl, terrainData(this.H));
     {
-      // Water surface over the river cells (and their banks), just below ground level.
+      // Water surface over the sunken river cells (and their banks).
       const wb = new MeshBuilder(), c = '#3f9cc4';
       for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
         let near = false;
-        for (let dy = -1; dy <= 1 && !near; dy++) for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -2; dy <= 2 && !near; dy++) for (let dx = -2; dx <= 2; dx++) {
           const cx = x + dx, cy = y + dy;
           if (cx >= 0 && cy >= 0 && cx < N && cy < N && this.map.kind[cy * N + cx] === C_RIVER) { near = true; break; }
         }
-        if (near) wb.quad([x, 0, y], [x, 0, y + 1], [x + 1, 0, y + 1], [x + 1, 0, y], c);
+        if (near) wb.quad([x, WATER, y], [x, WATER, y + 1], [x + 1, WATER, y + 1], [x + 1, WATER, y], c);
       }
       this.water = wb.build(gl);
     }
-    // Forest floor around the map: four quads framing it (not under the river).
-    const sk = new MeshBuilder(), E = 60, c = '#2b4d26';
-    sk.quad([-E, 0, -E], [-E, 0, N + E], [0, 0, N + E], [0, 0, -E], c);
-    sk.quad([N, 0, -E], [N, 0, N + E], [N + E, 0, N + E], [N + E, 0, -E], c);
-    sk.quad([0, 0, -E], [0, 0, 0], [N, 0, 0], [N, 0, -E], c);
-    sk.quad([0, 0, N], [0, 0, N + E], [N, 0, N + E], [N, 0, N], c);
+    // Forest floor beyond the terrain: four quads framing it.
+    const sk = new MeshBuilder(), E = 80, c = '#24401f', a = -MARGIN, b = N + MARGIN;
+    sk.quad([a - E, 0, a - E], [a - E, 0, b + E], [a, 0, b + E], [a, 0, a - E], c);
+    sk.quad([b, 0, a - E], [b, 0, b + E], [b + E, 0, b + E], [b + E, 0, a - E], c);
+    sk.quad([a, 0, a - E], [a, 0, a], [b, 0, a], [b, 0, a - E], c);
+    sk.quad([a, 0, b], [a, 0, b + E], [b, 0, b + E], [b, 0, b], c);
     this.skirt = sk.build(gl);
-    this.fogMesh = buildFogMesh(gl);
+    this.fogMesh = buildFogMesh(gl, this.H);
     this.trees = buildTreeMeshes(gl);
-    this.decor = buildDecor(this.map);
+    this.decor = buildDecor(this.map, this.H);
+    this.decorCount = {};
     this.treeData = {};
     for (const k of Object.keys(this.trees)) this.treeData[k] = new Float32Array(16 * 4096);
     this.solid = new PartBatch(gl);
@@ -258,6 +230,7 @@ export class Scene {
     this.fx = [];            // particles
     this.texts = [];         // floating numbers
     this.fogAt = -1;
+    this.sleepy = new Set(); // ids put to sleep by a Dream Seed (drawn with z's instead of stars)
   }
 
   /** Feed sim events (once per tick) for corpses and effects. */
@@ -280,17 +253,30 @@ export class Scene {
         case 'boom': this.burst(e.x / T, 0.3, e.y / T, 40, CAST_COLORS[e.hero] || [1, 0.6, 0.2], 0.12, (e.r / T) * 3); break;
         case 'hit': if (e.n > 0 && fog.sees(...this.posOf(s, e.id))) this.burst(...this.pos3(s, e.id, 0.6), 3, [1, 0.85, 0.6], 0.05, 1.5); break;
         case 'heal': { const p = this.pos3(s, e.id, 0.8); this.burst(p[0], p[1], p[2], 10, [0.5, 1, 0.5], 0.07, 1.5); break; }
-        case 'gold': this.texts.push({ x: e.x / T, y: 1.4, z: e.y / T, text: `+${e.n}`, color: '#ffd23f', t0: now, id: e.id }); break;
+        case 'shot': {
+          const col = CAST_COLORS[e.hero] || [1, 1, 1], x = e.x / T, z = e.y / T;
+          if (e.effect === 'blast') this.burst(x, 0.4, z, 40, col, 0.12, (e.r / T) * 3);
+          else if (e.effect === 'knock') this.burst(x, 0.3, z, 24, [0.62, 0.5, 0.38], 0.12, 3);
+          else if (e.effect === 'sleep') { this.burst(x, 1.0, z, 16, col, 0.08, 1.2); this.sleepy.add(e.id); }
+          else this.burst(x, 0.6, z, 14, col, 0.08, 2.5);
+          break;
+        }
+        case 'gold': this.texts.push({ x: e.x / T, y: 1.4 + this.gy(e.x / T, e.y / T), z: e.y / T, text: `+${e.n}`, color: '#ffd23f', t0: now, id: e.id }); break;
       }
     }
   }
   posOf(s, id) { const e = s.byId.get(id); return e ? [e.x, e.y] : [-1, -1]; }
+  /** Entity position with a height above the ground (for burst()). */
   pos3(s, id, h) { const e = s.byId.get(id); return e ? [e.x / T, h, e.y / T] : [-99, -99, -99]; }
+  /** Where something stands at world (x, z): the ground, or wading in the river. */
+  gy(x, z) { return this.H.stand(x, z); }
 
+  /** Particles at height y above the ground at (x, z). */
   burst(x, y, z, n, col, size, speed) {
+    const floor = this.gy(x, z);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, v = (0.3 + Math.random()) * speed;
-      this.fx.push({ x, y, z, vx: Math.cos(a) * v, vy: Math.random() * speed * 0.8 + 0.5, vz: Math.sin(a) * v, life: 0.4 + Math.random() * 0.4, t: 0, col, size: size * (0.6 + Math.random() * 0.8) });
+      this.fx.push({ x, y: y + floor, z, floor: floor + 0.05, vx: Math.cos(a) * v, vy: Math.random() * speed * 0.8 + 0.5, vz: Math.sin(a) * v, life: 0.4 + Math.random() * 0.4, t: 0, col, size: size * (0.6 + Math.random() * 0.8) });
     }
     if (this.fx.length > 1500) this.fx.splice(0, this.fx.length - 1500);
   }
@@ -313,20 +299,25 @@ export class Scene {
    * Render the world.
    * @param {any} s sim state @param {View} view
    * @param {{fog: Fog, alpha: number, tick: number, now: number, dt: number, sel: number, hover: number, myHero: number,
-   *   targeting?: {x: number, y: number, r: number, color: number[]}|null, range?: number}} o
+   *   targeting?: {x: number, y: number, r: number, color: number[]}|null, range?: number,
+   *   aimLine?: {x: number, z: number, dx: number, dz: number, len: number, width: number, color: number[]}|null}} o
    * @param {import('../lib/slop/index.js').Renderer3D} r3d
    */
   draw(r3d, s, view, o) {
     const { fog, alpha, now } = o;
     const gl = this.gl;
-    r3d.begin(view.cam, view.w / view.h);
-    r3d.draw(this.terrain, undefined, {});
-    r3d.draw(this.skirt, undefined, { cull: false });
-    // Water: a big plane just under ground level; only the sunken river shows through.
-    const wm = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -0.07 + Math.sin(now * 0.8) * 0.01, 0, 1]);
-    r3d.draw(this.water, wm, { color: [1, 1, 1, 0.6], transparent: true, emissive: 0.1 });
+    this.fxTime = now;
+    view.heightAt = (x, z) => this.H.at(x, z);
+    if (!this.shadowsReady) { r3d.enableShadows({ size: 2048, darkness: 0.55 }); this.shadowsReady = true; }
+    // The sun sits behind the camera's left shoulder whichever side we play, so
+    // shadows fall to the right and a little away from the viewer.
+    const [fx, fz] = view.fwd, rx = -fz, rz = fx;
+    const lx = fx * 0.3 + rx * 0.62, lz = fz * 0.3 + rz * 0.62, ll = Math.hypot(lx, 1, lz);
+    r3d.light.dir = [lx / ll, -1 / ll, lz / ll];
+
+    // Build this frame's instances.
     const me = s.byId.get(o.myHero);
-    this.drawDecor(r3d, view, fog, me && me.alive ? [(me.px + (me.x - me.px) * alpha) / T, (me.py + (me.y - me.py) * alpha) / T] : null);
+    this.prepareDecor(view, fog, me && me.alive ? [(me.px + (me.x - me.px) * alpha) / T, (me.py + (me.y - me.py) * alpha) / T] : null);
     this.solid.begin();
     this.glow.begin();
     this.drawEntities(s, view, o);
@@ -334,15 +325,34 @@ export class Scene {
     this.drawZones(s, now);
     this.drawRings(s, o, now);
     this.drawFx(o.dt);
-    this.solid.flush(r3d);
+    this.solid.upload();
+    this.glow.upload();
+
+    // Shadow pass: everything solid, over the visible ground.
+    const aspect = view.w / view.h;
+    const R = Math.hypot(view.zoom * aspect, view.zoom / Math.sin(view.pitch)) + 3;
+    r3d.beginShadows([view.x, this.H.at(view.x, view.z), view.z], R);
+    r3d.draw(this.terrain);
+    this.renderDecor(r3d);
+    this.solid.render(r3d);
+    r3d.endShadows();
+
+    r3d.begin(view.cam, aspect);
+    r3d.draw(this.terrain, undefined, {});
+    r3d.draw(this.skirt, undefined, { cull: false });
+    // Water: a translucent sheet over the sunken river bed, bobbing gently.
+    const wm = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, Math.sin(now * 0.8) * 0.012, 0, 1]);
+    r3d.draw(this.water, wm, { color: [1, 1, 1, 0.62], transparent: true, emissive: 0.08 });
+    this.renderDecor(r3d);
+    this.solid.render(r3d);
     // Fog darkening on the ground, then glowing effects over everything.
     r3d.draw(this.fogMesh, undefined, { transparent: true, unlit: true, depthWrite: false });
-    this.glow.flush(r3d, { additive: true, unlit: true, cull: false });
+    this.glow.render(r3d, { additive: true, unlit: true, cull: false });
     r3d.end();
     gl.disable(gl.BLEND);
   }
 
-  drawDecor(r3d, view, fog, focus) {
+  prepareDecor(view, fog, focus) {
     // Cull to a generous box around the camera target.
     const R = view.zoom * (view.w / view.h) * 1.6 + 6;
     const [fx, fz] = view.fwd;
@@ -362,18 +372,15 @@ export class Scene {
         const back = -(rx * fx + rz * fz), side = Math.abs(rx * fz - rz * fx);
         if (back > -0.6 && back < 3.2 && side < 1.3) sy = d.s * 0.22;
       }
-      arr[o] = d.x; arr[o + 1] = 0; arr[o + 2] = d.y; arr[o + 3] = 0;
+      arr[o] = d.x; arr[o + 1] = d.h; arr[o + 2] = d.y; arr[o + 3] = 0;
       arr[o + 4] = d.s; arr[o + 5] = sy; arr[o + 6] = d.s; arr[o + 7] = 0;
       arr[o + 8] = t; arr[o + 9] = t; arr[o + 10] = t; arr[o + 11] = 1;
       arr[o + 12] = 0; arr[o + 13] = d.r; arr[o + 14] = 0; arr[o + 15] = 0;
       cnt[d.kind] = n + 1;
     }
-    for (const k in this.trees) {
-      if (!cnt[k]) continue;
-      this.trees[k].setInstances(this.treeData[k], cnt[k]);
-      r3d.drawInstanced(this.trees[k], {});
-    }
+    for (const k in this.trees) this.trees[k].setInstances(this.treeData[k], cnt[k]);
   }
+  renderDecor(r3d) { for (const k in this.trees) r3d.drawInstanced(this.trees[k], {}); }
 
   /** Model, scale and pose for an entity. */
   modelFor(kind, type) {
@@ -430,10 +437,18 @@ export class Scene {
       const light = fog.sees(e.x, e.y) || e.team === fog.team ? 1 : 0.6;
       const stunned = e.buffs.some((b) => b.stun);
       const yaw = e.kind === K_TOWER || e.kind === K_CORE || e.kind === K_FOUNTAIN ? 0 : a.yaw;
-      m.draw(this.solid, x, 0, z, yaw, scale, p, { team: TEAM_RGB[e.team] || [0.7, 0.7, 0.7], light, flash });
-      if (stunned) for (let i = 0; i < 3; i++) { const an = now * 4 + i * 2.1; this.glow.push('ball', x + Math.cos(an) * 0.25, 1.25 * scale, z + Math.sin(an) * 0.25, 0.08, 0.08, 0.08, 1, 0.9, 0.3, 1, 0, 0, 0, 1); }
-      if (e.shield > 0) this.glow.push('ball', x, 0.55, z, 1.1, 1.3, 1.1, 0.2, 0.5, 0.25, 0.35, 0, now, 0, 0.3);
-      for (const b of e.buffs) if (b.slow && !b.stun) { this.glow.push('ring', x, 0.05, z, 0.8, 1, 0.8, 0.2, 0.4, 0.9, 0.5, 0, 0, 0, 0.5); break; }
+      const gy = e.kind >= K_TOWER ? this.H.at(x, z) : this.gy(x, z);
+      m.draw(this.solid, x, gy, z, yaw, scale, p, { team: TEAM_RGB[e.team] || [0.7, 0.7, 0.7], light, flash });
+      if (stunned) {
+        const asleep = this.sleepy.has(e.id);
+        for (let i = 0; i < 3; i++) {
+          const an = now * 4 + i * 2.1;
+          if (asleep) { const ph = (now * 0.8 + i / 3) % 1; this.glow.push('box', x + ph * 0.4, gy + 1.2 * scale + ph * 0.8, z, 0.12 * (1 - ph * 0.5), 0.12 * (1 - ph * 0.5), 0.02, 0.7, 0.8, 1, 1, 0, 0, 0.6, 1); }
+          else this.glow.push('ball', x + Math.cos(an) * 0.25, gy + 1.25 * scale, z + Math.sin(an) * 0.25, 0.08, 0.08, 0.08, 1, 0.9, 0.3, 1, 0, 0, 0, 1);
+        }
+      } else this.sleepy.delete(e.id);
+      if (e.shield > 0) this.glow.push('ball', x, gy + 0.55, z, 1.1, 1.3, 1.1, 0.2, 0.5, 0.25, 0.35, 0, now, 0, 0.3);
+      for (const b of e.buffs) if (b.slow && !b.stun) { this.glow.push('ring', x, gy + 0.05, z, 0.8, 1, 0.8, 0.2, 0.4, 0.9, 0.5, 0, 0, 0, 0.5); break; }
     }
     for (const id of this.anim.keys()) if (!seen.has(id) && !s.byId.has(id)) this.anim.delete(id);
     // Corpses: play the death, then sink.
@@ -443,7 +458,7 @@ export class Scene {
       const { m, scale } = this.modelFor(c.kind, c.type);
       const k = Math.min(1, (now - c.t0) / 1.0);
       const sink = c.kind < K_TOWER ? Math.max(0, now - c.t0 - 1.4) * 0.6 : 0;
-      m.draw(this.solid, c.x / T, -sink, c.y / T, c.kind >= K_TOWER ? 0 : c.yaw, scale, { anim: 'die', t: now, k }, { team: c.kind >= K_TOWER ? [0.35, 0.35, 0.35] : TEAM_RGB[c.team] || [0.7, 0.7, 0.7], light: 0.8 });
+      m.draw(this.solid, c.x / T, (c.kind >= K_TOWER ? this.H.at(c.x / T, c.y / T) : this.gy(c.x / T, c.y / T)) - sink, c.y / T, c.kind >= K_TOWER ? 0 : c.yaw, scale, { anim: 'die', t: now, k }, { team: c.kind >= K_TOWER ? [0.35, 0.35, 0.35] : TEAM_RGB[c.team] || [0.7, 0.7, 0.7], light: 0.8 });
     }
   }
 
@@ -451,7 +466,7 @@ export class Scene {
     for (const p of s.projs) {
       const px = p.px ?? p.x, py = p.py ?? p.y;
       const x = (px + (p.x - px) * alpha) / T, z = (py + (p.y - py) * alpha) / T;
-      const y = p.z / T + 0.25;
+      const y = this.gy(x, z) + p.z / T + 0.25;
       let col = [1, 0.9, 0.5], size = 0.14, glow = 1;
       if (p.kind === K_TOWER) { col = TEAM_RGB[p.team]; size = 0.3; }
       else if (p.kind === K_FOUNTAIN) { col = TEAM_RGB[p.team]; size = 0.35; }
@@ -468,41 +483,86 @@ export class Scene {
           this.glow.push('ball', x, y, z, 0.1, 0.1, 0.1, 1, 0.9, 0.6, 0.6, 0, 0, 0, 1);
           continue;
         }
-        if (p.line) {
-          const yaw = Math.atan2(p.dx, p.dy);
-          this.solid.push('box', x, y, z, 0.06, 0.06, 0.9, 0.9, 0.85, 0.7, 1, 0, yaw, 0, 0.6);
-          for (let i = 0; i < 3; i++) this.glow.push('ball', x - Math.sin(yaw) * i * 0.25, y, z - Math.cos(yaw) * i * 0.25, 0.25 - i * 0.05, 0.25 - i * 0.05, 0.25 - i * 0.05, col[0], col[1], col[2], 0.8, 0, 0, 0, 1);
-          continue;
-        }
+        if (p.line) { this.drawShot(s, p, x, y, z, col, now); continue; }
       }
       this.glow.push('ball', x, y, z, size, size, size, col[0] * glow, col[1] * glow, col[2] * glow, 1, now * 3, now * 2, 0, 1);
       this.glow.push('ball', x, y, z, size * 2, size * 2, size * 2, col[0] * 0.4, col[1] * 0.4, col[2] * 0.4, 0.5, 0, 0, 0, 1);
     }
   }
 
+  /** Skill shots: each effect has its own look. */
+  drawShot(s, p, x, y, z, col, now) {
+    const yaw = Math.atan2(p.dx, p.dy), sx = Math.sin(yaw), sz = Math.cos(yaw);
+    const trail = (n, step, r0, k = 1) => {
+      for (let i = 1; i <= n; i++) { const r = r0 * (1 - i / (n + 1)); this.glow.push('ball', x - sx * i * step, y, z - sz * i * step, r, r, r, col[0] * k, col[1] * k, col[2] * k, 0.8, 0, 0, 0, 1); }
+    };
+    switch (p.effect) {
+      case 'pierce': // a long arrow
+        this.solid.push('box', x, y, z, 0.05, 0.05, 1.0, 0.55, 0.4, 0.22, 1, 0, yaw, 0);
+        this.solid.push('cone', x + sx * 0.55, y, z + sz * 0.55, 0.09, 0.2, 0.09, 0.85, 0.85, 0.9, 1, Math.PI / 2, yaw, 0);
+        trail(4, 0.28, 0.16);
+        break;
+      case 'pull': { // a thorned vine reaching back to the warden
+        const src = s.byId.get(p.src);
+        if (src && src.alive) {
+          const ox = src.x / T, oz = src.y / T, d = Math.hypot(x - ox, z - oz), n = Math.max(1, Math.floor(d / 0.3));
+          for (let i = 0; i <= n; i++) {
+            const t = i / n, vx = ox + (x - ox) * t, vz = oz + (z - oz) * t, w = Math.sin(t * 9 - now * 12) * 0.06;
+            this.solid.push('box', vx + sz * w, this.gy(vx, vz) + 0.75 + (y - this.gy(x, z) - 0.75) * t, vz - sx * w, 0.07, 0.07, 0.34, 0.25, 0.5, 0.2, 1, 0, yaw, 0);
+            if (i % 3 === 0) this.solid.push('cone', vx, this.gy(vx, vz) + 0.82, vz, 0.04, 0.1, 0.04, 0.55, 0.75, 0.3, 1, 0, 0, 0);
+          }
+        }
+        this.solid.push('ball', x, y, z, 0.16, 0.16, 0.16, 0.35, 0.65, 0.25, 1, now * 5, 0, 0);
+        break;
+      }
+      case 'blast': // a crackling bolt
+        this.glow.push('ball', x, y, z, 0.3, 0.3, 0.3, col[0], col[1], col[2], 1, now * 7, now * 5, 0, 1);
+        this.glow.push('ball', x, y, z, 0.55, 0.55, 0.55, col[0] * 0.35, col[1] * 0.35, col[2] * 0.35, 0.5, 0, 0, 0, 1);
+        trail(5, 0.22, 0.22, 0.8);
+        break;
+      case 'sleep': { // a drifting seed puff
+        const b = Math.sin(now * 9 + p.left * 0.01) * 0.12;
+        this.solid.push('ball', x, y + b, z, 0.1, 0.13, 0.1, 0.55, 0.4, 0.3, 1, 0, 0, 0);
+        for (let i = 0; i < 6; i++) { const a = now * 3 + i * 1.05; this.glow.push('ball', x + Math.cos(a) * 0.18, y + b + 0.12 + Math.sin(a * 1.3) * 0.05, z + Math.sin(a) * 0.18, 0.05, 0.05, 0.05, col[0], col[1], col[2], 1, 0, 0, 0, 1); }
+        trail(3, 0.3, 0.12, 0.6);
+        break;
+      }
+      case 'knock': // a tumbling boulder
+        this.solid.push('ball', x, y + 0.05, z, 0.34, 0.3, 0.34, 0.55, 0.5, 0.44, 1, now * 9, yaw, 0.4);
+        this.solid.push('ball', x + 0.1, y + 0.18, z - 0.05, 0.16, 0.14, 0.16, 0.42, 0.55, 0.3, 1, now * 9, yaw, 0);
+        break;
+      case 'jump': // a spinning dagger in a violet streak
+        this.solid.push('box', x, y, z, 0.05, 0.03, 0.45, 0.85, 0.85, 0.95, 1, 0, yaw + now * 25, 0, 0.3);
+        trail(6, 0.2, 0.14, 0.9);
+        break;
+      default:
+        this.glow.push('ball', x, y, z, 0.3, 0.3, 0.3, col[0], col[1], col[2], 1, 0, 0, 0, 1);
+    }
+  }
+
   drawZones(s, now) {
     for (const z of s.zones) {
       const col = CAST_COLORS[z.hero] || [1, 0.5, 0.2], r = (z.radius / T) * 2;
-      const x = z.x / T, y = z.y / T;
+      const x = z.x / T, y = z.y / T, g = this.H.at(x, y);
       if (z.burst) {
         // Warning circle that fills up until the blast.
         const left = Math.max(0, z.at - s.tick), k = 1 - left / Math.max(1, (z.at - (z.t0 ?? z.at - 20)));
-        this.glow.push('cyl', x, 0.06, y, r, 0.02, r, col[0] * 0.4, col[1] * 0.4, col[2] * 0.4, 0.5, 0, 0, 0, 0.5);
-        this.glow.push('cyl', x, 0.07, y, r * Math.max(0.1, Math.min(1, k)), 0.02, r * Math.max(0.1, Math.min(1, k)), col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 0.6, 0, 0, 0, 0.5);
+        this.glow.push('cyl', x, g + 0.06, y, r, 0.02, r, col[0] * 0.4, col[1] * 0.4, col[2] * 0.4, 0.5, 0, 0, 0, 0.5);
+        this.glow.push('cyl', x, g + 0.07, y, r * Math.max(0.1, Math.min(1, k)), 0.02, r * Math.max(0.1, Math.min(1, k)), col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 0.6, 0, 0, 0, 0.5);
         if (z.hero === 2 && z.slot === 3) {
           // Cataclysm: a falling star.
           const h = Math.max(0, left / 20) * 8;
-          this.glow.push('ball', x + h * 0.3, 0.5 + h, y - h * 0.3, 0.7, 0.7, 0.7, 1, 0.8, 0.4, 1, now * 5, 0, 0, 1);
+          this.glow.push('ball', x + h * 0.3, g + 0.5 + h, y - h * 0.3, 0.7, 0.7, 0.7, 1, 0.8, 0.4, 1, now * 5, 0, 0, 1);
         }
         continue;
       }
-      this.glow.push('cyl', x, 0.06, y, r, 0.03, r, col[0] * 0.35, col[1] * 0.35, col[2] * 0.35, 0.45, 0, now * 0.5, 0, 0.6);
+      this.glow.push('cyl', x, g + 0.06, y, r, 0.03, r, col[0] * 0.35, col[1] * 0.35, col[2] * 0.35, 0.45, 0, now * 0.5, 0, 0.6);
       // Falling arrows / rising motes.
       for (let i = 0; i < 6; i++) {
         const a = i * 2.4 + Math.floor(now * 3 + i) * 1.7, rr = ((i * 0.37 + now * 0.7) % 1) * r * 0.45;
         const ph = (now * 2 + i * 0.3) % 1;
         const yy = z.dps ? 2.5 * (1 - ph) : ph * 1.5;
-        this.glow.push('ball', x + Math.cos(a) * rr, yy, y + Math.sin(a) * rr, 0.09, z.dps ? 0.35 : 0.09, 0.09, col[0], col[1], col[2], 1, 0, 0, 0, 1);
+        this.glow.push('ball', x + Math.cos(a) * rr, g + yy, y + Math.sin(a) * rr, 0.09, z.dps ? 0.35 : 0.09, 0.09, col[0], col[1], col[2], 1, 0, 0, 0, 1);
       }
     }
   }
@@ -514,21 +574,30 @@ export class Scene {
       if (h.team !== o.fog.team && !o.fog.sees(h.x, h.y)) continue;
       const x = (h.px + (h.x - h.px) * o.alpha) / T, z = (h.py + (h.y - h.py) * o.alpha) / T;
       const c = TEAM_RGB[h.team], mine = h.id === o.myHero;
-      this.glow.push('ring', x, 0.05, z, mine ? 1.0 : 0.85, 1, mine ? 1.0 : 0.85, c[0] * (mine ? 0.8 : 0.45), c[1] * (mine ? 0.8 : 0.45), c[2] * (mine ? 0.8 : 0.45), 1, 0, 0, 0, 1);
+      this.glow.push('ring', x, this.gy(x, z) + 0.05, z, mine ? 1.0 : 0.85, 1, mine ? 1.0 : 0.85, c[0] * (mine ? 0.8 : 0.45), c[1] * (mine ? 0.8 : 0.45), c[2] * (mine ? 0.8 : 0.45), 1, 0, 0, 0, 1);
     }
     for (const [id, col] of [[o.hover, [0.6, 0.6, 0.6]], [o.sel, [1, 0.85, 0.3]]]) {
       const e = id && s.byId.get(id);
       if (!e || !e.alive) continue;
       const r = (e.radius / T) * 2.6 + 0.2;
-      this.glow.push('ring', e.x / T, 0.06, e.y / T, r, 1, r, col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 1, 0, 0, 0, 1);
+      this.glow.push('ring', e.x / T, this.gy(e.x / T, e.y / T) + 0.06, e.y / T, r, 1, r, col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 1, 0, 0, 0, 1);
     }
     if (o.range) {
       const h = s.byId.get(o.myHero);
-      if (h && h.alive) { const r = (o.range / T) * 2; this.glow.push('ring', h.x / T, 0.04, h.y / T, r, 1, r, 0.15, 0.25, 0.4, 1, 0, 0, 0, 1); }
+      if (h && h.alive) { const r = (o.range / T) * 2; this.glow.push('ring', h.x / T, this.gy(h.x / T, h.y / T) + 0.04, h.y / T, r, 1, r, 0.15, 0.25, 0.4, 1, 0, 0, 0, 1); }
     }
     if (o.targeting) {
       const t = o.targeting, c = t.color;
-      this.glow.push('ring', t.x, 0.08, t.y, t.r * 2, 1, t.r * 2, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 1, 0, 0, 0, 1);
+      this.glow.push('ring', t.x, this.gy(t.x, t.y) + 0.08, t.y, t.r * 2, 1, t.r * 2, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 1, 0, 0, 0, 1);
+    }
+    if (o.aimLine) {
+      // Skill-shot aim: a strip along the ground from the hero to its full range.
+      const a = o.aimLine, c = a.color, n = Math.max(1, Math.round(a.len / 0.4)), yaw = Math.atan2(a.dx, a.dz);
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) / n, x = a.x + a.dx * a.len * t, z = a.z + a.dz * a.len * t;
+        const k = i === n - 1 ? 0.45 : 0.16 + 0.06 * Math.sin(this.fxTime * 8 - i * 0.7);
+        this.glow.push('box', x, this.H.at(x, z) + 0.07, z, a.width * 2, 0.02, (a.len / n) * 0.92, c[0] * k, c[1] * k, c[2] * k, 1, 0, yaw, 0, 1);
+      }
     }
     // Tower range when the local hero is close.
     const me = s.byId.get(o.myHero);
@@ -537,7 +606,7 @@ export class Scene {
       const d = Math.hypot(e.x - me.x, e.y - me.y);
       if (d > TOWER.range + 3 * T) continue;
       const r = (TOWER.range / T) * 2 + 0.6, hot = e.tgt === me.id;
-      this.glow.push('ring', e.x / T, 0.05, e.y / T, r, 1, r, hot ? 0.6 : 0.3, hot ? 0.1 : 0.1, 0.1, 1, 0, 0, 0, 1);
+      this.glow.push('ring', e.x / T, this.H.at(e.x / T, e.y / T) + 0.05, e.y / T, r, 1, r, hot ? 0.6 : 0.3, hot ? 0.1 : 0.1, 0.1, 1, 0, 0, 0, 1);
     }
   }
 
@@ -547,7 +616,7 @@ export class Scene {
       p.t += dt;
       if (p.t >= p.life) continue;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vy -= 3 * dt;
-      if (p.y < 0.05) { p.y = 0.05; p.vy *= -0.3; }
+      if (p.y < p.floor) { p.y = p.floor; p.vy *= -0.3; }
       const k = 1 - p.t / p.life, sz = p.size * k;
       this.glow.push('ball', p.x, p.y, p.z, sz, sz, sz, p.col[0] * k, p.col[1] * k, p.col[2] * k, 1, 0, 0, 0, 1);
       keep.push(p);

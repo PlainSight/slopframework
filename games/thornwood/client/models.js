@@ -115,15 +115,16 @@ export class PartBatch {
     d[o + 12] = rx; d[o + 13] = ry; d[o + 14] = rz; d[o + 15] = 0;
     this.count[prim] = n + 1;
   }
-  /** @param {import('../lib/slop/index.js').Renderer3D} r3d */
-  flush(r3d, material = {}) {
-    for (const k in this.prims) {
-      const n = this.count[k];
-      if (!n) continue;
-      this.prims[k].setInstances(this.data[k], n);
-      r3d.drawInstanced(this.prims[k], material);
-    }
+  /** Send the pushed instances to the GPU (once per frame, before render()). */
+  upload() {
+    for (const k in this.prims) this.prims[k].setInstances(this.data[k], this.count[k]);
   }
+  /** Draw the uploaded instances (may be called twice: shadow pass, then colour). @param {import('../lib/slop/index.js').Renderer3D} r3d */
+  render(r3d, material = {}) {
+    for (const k in this.prims) if (this.count[k]) r3d.drawInstanced(this.prims[k], material);
+  }
+  /** upload() + render(). @param {import('../lib/slop/index.js').Renderer3D} r3d */
+  flush(r3d, material = {}) { this.upload(); this.render(r3d, material); }
 }
 
 // --- Model -----------------------------------------------------------------------------------------

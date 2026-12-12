@@ -359,6 +359,13 @@ size so menus and the game share one pixel grid.
   in `defs.js`. Abilities are built from a few kinds (nuke, line shot, area,
   nova, blink, dash, charge, buff, heal, shield, lingering zone), so a new
   hero is mostly data.
+* Every hero has one skill shot (`A.LINE`): it flies straight towards the
+  aimed point and, by its `hit` field, pierces every enemy in its path or acts
+  on the first one it meets: `pull` (drags it to the caster), `blast` (bursts
+  over an area), `sleep` (a stun), `knock` (hurls it further along) or `jump`
+  (the caster steps to it). Pulls and knock-backs are forced movement
+  (`e.knock`) that slides along trees and stuns until the unit lands. With the
+  cursor on an enemy, the client aims at its feet.
 * Items: 10 basic items and 6 recipes made from them. Buying a recipe uses
   the parts the hero carries and buys the missing ones; selling returns half.
 * Models (`models.js`): one `Model` base class holds a list of parts
@@ -368,8 +375,15 @@ size so menus and the game share one pixel grid.
   the rig (`dress()`), with optional pose tweaks (`extraPose`). Spiders and
   the dragon are their own `Model` subclasses.
 * Rendering (`render.js`): an orthographic camera at a 48° pitch, rotated so
-  each team's base is at the bottom of the screen. Terrain is a vertex-coloured
-  mesh; trees and decor are instanced and culled per frame, and trees between
+  each team's base is at the bottom of the screen. Terrain (`terrain.js`) is a
+  faceted height field for the renderer only: the river bed sinks under a
+  translucent water sheet (units wade in it), the forest rolls into low hills
+  that rise with distance from open ground, and lanes and bases stay level. The
+  sim stays flat 2D, so pathing is unchanged. Ground picking ray-marches the
+  height field. The sun casts shadows (`Renderer3D.enableShadows`: one depth
+  map fitted around the visible ground each frame, texel-snapped, 3×3 PCF);
+  it stays over the camera's left shoulder for both teams.
+  Trees and decor are instanced and culled per frame, and trees between
   the camera and the player's hero are cut down to stumps. Fog of war is a mesh
   whose vertex alphas are rewritten each frame (`Mesh.updateColors`). Picking
   uses `Camera.ray`, and HUD bars use `Camera.project`.

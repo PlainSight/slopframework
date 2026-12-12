@@ -97,17 +97,78 @@ test('thornwood: abilities — learning rules, mana, cooldown, stun', () => {
   step(s, [{ slot: 0, data: encode.level(0) }]);
   assert.equal(h.ab[0], 1);
   assert.ok(!canLevel(h, 0), 'one point at level 1');
-  // Put an enemy hero in range and cast Spark Bolt at it.
+  // Put an enemy hero in range and aim the Spark Bolt skill shot at it.
   const foe = s.heroes[3];
   foe.x = h.x + 400; foe.y = h.y; foe.ctrl = 0; // keep the bot from moving it
   s.players[0].left = false;
   const mana = h.mana, hp = foe.hp;
-  step(s, [{ slot: 0, data: encode.cast(0, foe.id) }]);
+  step(s, [{ slot: 0, data: encode.cast(0, { x: foe.x, y: foe.y }) }]);
   assert.equal(h.mana, mana - HEROES[2].abilities[0].mana[0] + 0);
   assert.ok(h.abcd[0] > 0);
   for (let i = 0; i < 20; i++) step(s, []);
   assert.ok(foe.hp < hp, 'bolt hits');
   assert.equal(castError(h, 0), 'On cooldown');
+});
+
+/** A hero (type) and an enemy hero 600 sub-tiles apart along the mid lane, with the hero's skill shot learned. */
+function shotSetup(type) {
+  const s = init({ seed: 5, picks: [type], teams: [0] }, [{}]);
+  // Mid lane, just before the river: no towers in reach.
+  const [[x0, y0], [x1, y1]] = buildMap().lanes[1], l = Math.hypot(x1 - x0, y1 - y0);
+  const ux = (x1 - x0) / l, uy = (y1 - y0) / l;
+  const ax = Math.round(x0 + (x1 - x0) * 0.42), ay = Math.round(y0 + (y1 - y0) * 0.42);
+  const h = s.heroes[0], foe = s.heroes[3], ally = s.heroes[4];
+  for (const o of s.heroes) if (o !== h) o.ctrl = 0; // nobody else moves on their own
+  h.x = ax; h.y = ay;
+  foe.x = Math.round(ax + ux * 600); foe.y = Math.round(ay + uy * 600);
+  ally.x = Math.round(ax + ux * 760 + uy * 60); ally.y = Math.round(ay + uy * 760 - ux * 60);
+  const slot = HEROES[type].abilities.findIndex((a) => a.kind === 'line');
+  h.ab[slot] = 1;
+  const cast = () => step(s, [{ slot: 0, data: encode.cast(slot, { x: foe.x, y: foe.y }) }]);
+  const run = (n = 30) => { for (let i = 0; i < n; i++) step(s, []); };
+  return { s, h, foe, ally, slot, cast, run, ux, uy, ax, ay };
+}
+
+test('thornwood: every hero has exactly one skill shot, each with its own effect', () => {
+  const effects = HEROES.map((hd) => hd.abilities.filter((a) => a.kind === 'line').map((a) => a.hit));
+  for (const e of effects) assert.equal(e.length, 1);
+  assert.equal(new Set(effects.flat()).size, HEROES.length);
+});
+
+test('thornwood: skill shot effects', () => {
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  { // Bramblewarden: Vine Lash pulls the target in.
+    const t = shotSetup(0), hp = t.foe.hp;
+    t.cast(); t.run();
+    assert.ok(t.foe.hp < hp);
+    assert.ok(d(t.h, t.foe) < 200, `pulled next to the warden (${d(t.h, t.foe)})`);
+  }
+  { // Ashfeather: Piercing Arrow hits both heroes in the line.
+    const t = shotSetup(1), a = t.foe.hp, b = t.ally.hp;
+    t.cast(); t.run();
+    assert.ok(t.foe.hp < a && t.ally.hp < b);
+  }
+  { // Mossmage: Spark Bolt bursts and catches the hero behind.
+    const t = shotSetup(2), b = t.ally.hp;
+    t.cast(); t.run();
+    assert.ok(t.ally.hp < b, 'blast splashes');
+  }
+  { // Fernsong: Dream Seed puts the first one hit to sleep, not the one behind.
+    const t = shotSetup(3), b = t.ally.hp;
+    t.cast(); t.run(16);
+    assert.ok(t.foe.st.stun || t.foe.buffs.some((x) => x.stun));
+    assert.equal(t.ally.hp, b);
+  }
+  { // Tusk: Boulder Toss knocks the target further away.
+    const t = shotSetup(4), before = d(t.h, t.foe);
+    t.cast(); t.run();
+    assert.ok(d(t.h, t.foe) > before + 200, `knocked back (${before} -> ${d(t.h, t.foe)})`);
+  }
+  { // Duskfang: Shadow Dagger takes her to the target.
+    const t = shotSetup(5);
+    t.cast(); t.run(12);
+    assert.ok(d(t.h, t.foe) < 250, `jumped to the target (${d(t.h, t.foe)})`);
+  }
 });
 
 test('thornwood: towers are protected in order; core opens after a base tower', () => {
