@@ -212,6 +212,12 @@ type roomMeta struct {
 	Colours   map[string]int `json:"colours"`
 	Countdown int            `json:"countdown"`
 	Mismatch  []string       `json:"mismatch"`
+	// Extras says which of the later additions this server has: 1 holds the seat of a dropped player. A server
+	// without it names none, so a game can tell which server it talks to.
+	Extras int `json:"extras"`
+	// ClaimAfter is how many whole seconds a player must have been missing before the other one can end the
+	// match. The game shows its button by this number, so that it and the server's rule cannot drift apart.
+	ClaimAfter int `json:"claimAfter"`
 }
 
 // hostMaps are the names of the maps the host's copy of the game has.
@@ -261,7 +267,8 @@ func (m *match) refresh(r *game.Room) {
 	if !slices.Contains(maps, shown) {
 		shown = ""
 	}
-	meta := roomMeta{Map: shown, Maps: maps, Colours: map[string]int{}, Countdown: m.countdown, Mismatch: m.mismatch(r)}
+	meta := roomMeta{Map: shown, Maps: maps, Colours: map[string]int{}, Countdown: m.countdown, Mismatch: m.mismatch(r), Extras: 1,
+		ClaimAfter: wholeSeconds(m.opts.ClaimAfter)}
 	hostName := ""
 	if m.host != nil {
 		meta.Host, meta.HostName, hostName = m.host.ID, m.host.Name, m.host.Name
@@ -276,6 +283,11 @@ func (m *match) refresh(r *game.Room) {
 		// The open list carries no more than this label, so it names the map and the host.
 		r.Phase = "lobby|" + shown + "|" + strings.ReplaceAll(hostName, "|", "")
 	}
+}
+
+// wholeSeconds is a duration in seconds, rounded up and at least 1.
+func wholeSeconds(d time.Duration) int {
+	return max(1, int((d+time.Second-1)/time.Second))
 }
 
 func (m *match) publish(r *game.Room) {
@@ -475,6 +487,11 @@ func (m *match) start(r *game.Room) {
 		params.Colours = append(params.Colours, s.colour)
 		params.Builds = append(params.Builds, s.build)
 	}
+	// Games that can come back get their seat held if the connection drops (D-01).
+	window := rejoinWindow
+	if holdsSeats(players) {
+		window = holdWindow
+	}
 	m.started = true
 	r.Open = false
 	r.Phase = "playing"
@@ -483,7 +500,9 @@ func (m *match) start(r *game.Room) {
 		TurnEvery:    TurnEvery,
 		Delay:        m.opts.StartDelay,
 		HashEvery:    HashEvery,
-		RejoinWindow: rejoinWindow,
+		RejoinWindow: window,
+		ResumeDelay:  resumeDelay,
+		SyncTimeout:  m.opts.SyncTimeout,
 		Params:       params,
 	})
 	m.begin(r, players)

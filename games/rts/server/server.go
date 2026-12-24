@@ -28,8 +28,15 @@ const (
 	// difference between them is noticed within about a second.
 	HashEvery = 10
 	// rejoinWindow must be above zero: with zero the framework turns a lost connection into a surrender.
-	// Nothing waits this long; it is only how long the seat would be held if nobody ended the match.
+	// It is for matches of games that cannot come back (below holdProto): the match ends at once, so nothing
+	// waits this long.
 	rejoinWindow = 60 * time.Second
+	// holdProto is the first message version whose games can wait for a missing player and come back into a
+	// running match. A seat is held only when both games say at least this.
+	holdProto = 2
+	// holdWindow is how long such a seat is held: longer than any match, because when the window runs out the
+	// framework surrenders for the missing player, and that is for the players to decide (D-01).
+	holdWindow = 24 * time.Hour
 )
 
 // Options are the timings of the server. A value left at zero means "use the default" (see Defaults).
@@ -46,6 +53,17 @@ type Options struct {
 	ReportWait time.Duration
 	// CloseAfter is how long the room stays open after its match has ended.
 	CloseAfter time.Duration
+	// SyncTimeout is how long play waits for a returned player who is catching up. After it play goes on and
+	// that game keeps catching up.
+	SyncTimeout time.Duration
+	// ClaimAfter is how long a player must have been missing before the waiting player can end the match and
+	// win it (D-01, D-02).
+	ClaimAfter time.Duration
+	// AwayLimit is how long a player may be missing in one match in all: once their absences add up to it, the
+	// waiting player can end the match without waiting for ClaimAfter again (D-01).
+	AwayLimit time.Duration
+	// ReapAfter is how long a match that holds its seats is kept after the last player has gone.
+	ReapAfter time.Duration
 }
 
 // Defaults are the timings used in normal play.
@@ -57,6 +75,12 @@ func Defaults() Options {
 		Silence:    10 * time.Second,
 		ReportWait: 15 * time.Second,
 		CloseAfter: 5 * time.Second,
+		// Two minutes is far more than a long match takes to play again (planning default 3 of phase 8).
+		SyncTimeout: 2 * time.Minute,
+		ClaimAfter:  60 * time.Second,
+		// The lead's number: "make it 2 minutes" (2026-12-25).
+		AwayLimit: 2 * time.Minute,
+		ReapAfter: 10 * time.Minute,
 	}
 }
 
@@ -79,6 +103,10 @@ func (o Options) filled() (Options, error) {
 		{"silence limit", &o.Silence, d.Silence},
 		{"report wait", &o.ReportWait, d.ReportWait},
 		{"close delay", &o.CloseAfter, d.CloseAfter},
+		{"sync timeout", &o.SyncTimeout, d.SyncTimeout},
+		{"wait before ending a match", &o.ClaimAfter, d.ClaimAfter},
+		{"limit on the time missing in all", &o.AwayLimit, d.AwayLimit},
+		{"wait before closing an empty match", &o.ReapAfter, d.ReapAfter},
 	} {
 		if *t.value < 0 {
 			return o, fmt.Errorf("rts: the %s cannot be negative (%v)", t.name, *t.value)
@@ -126,6 +154,8 @@ var (
 	_ game.TurnHandler    = (*match)(nil)
 	_ game.DesyncHandler  = (*match)(nil)
 	_ game.DropHandler    = (*match)(nil)
+	_ game.RejoinHandler  = (*match)(nil)
+	_ game.TickHandler    = (*match)(nil)
 )
 
 // Init prepares a new room.
