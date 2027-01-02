@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Prospect</title>
-    <script type="module" crossorigin src="./assets/index-BpY0EOQC.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-C3NzeNgU.css">
+    <script type="module" crossorigin src="./assets/index-ChfbriN-.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CdPeGhpZ.css">
   </head>
   <body>
     <div id="bar" hidden>
@@ -37,7 +37,7 @@
       <p>A rival wants your place in the team. If the manager picks them, you still come on late in the match.</p>
       <p class="idle" hidden>Each season is 30 matches, which takes about 15 days. Halfway through you choose whether to stay or move club. You start each season yourself, so the game waits for you in between. It saves itself in this browser.</p>
       <p class="solo">Each season is 30 weeks, and halfway through you choose whether to stay or move club. Three seasons take about an hour. The game saves itself in this browser, so you can stop and come back whenever you like.</p>
-      <p class="shared" hidden>The world is full of clubs, each with a squad of 22. You are one player in it, other people are some of the others, and the computer plays the rest. Every manager picks the best of the squad each week, whoever is playing them.</p>
+      <p class="shared" hidden>The world is full of clubs, each with a squad of 20 to 25 and a formation its manager likes. You are one player in it, other people are some of the others, and the computer plays the rest. Every manager picks the best of the squad each week, whoever is playing them.</p>
       <p class="shared" hidden>A season is 30 matches, about 15 days. Every summer and halfway through every season you choose: stay, go on loan or transfer. You have until the next kick-off to answer. You are at your best in your late twenties, and you can retire from 31.</p>
     </details>
 
@@ -54,6 +54,7 @@
       <h2>The world</h2>
       <p id="world-news"></p>
       <p><strong id="world-kick-off"></strong></p>
+      <p><a href="#/history">Champions, awards and records</a></p>
     </section>
 
     <section id="account" hidden data-in="you">
@@ -129,13 +130,27 @@
     <p id="match-none" data-in="match" hidden>Your line-ups and rating appear here after your first match.</p>
 
     <section id="match" hidden data-in="match">
+      <p id="match-back" hidden><a href="#/world">Back to the world</a> or <a href="#/match">see your match</a></p>
       <h2 id="match-title"></h2>
       <p id="match-scorers"></p>
-      <div class="lineups">
-        <div><h3 id="match-home"></h3><table id="lineup-home"></table></div>
-        <div><h3 id="match-away"></h3><table id="lineup-away"></table></div>
+      <div id="match-pages" class="pages" role="group" aria-label="About this match">
+        <button type="button" data-page="lineups" aria-pressed="true">Line-ups</button>
+        <button type="button" data-page="teams" aria-pressed="false">Team stats</button>
+        <button type="button" data-page="players" aria-pressed="false">Player stats</button>
       </div>
-      <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>★ Best player</span></p>
+      <div class="lineups" data-match="lineups">
+        <div><h3 id="match-home"></h3><p id="shape-home"></p><table id="lineup-home"></table></div>
+        <div><h3 id="match-away"></h3><p id="shape-away"></p><table id="lineup-away"></table></div>
+      </div>
+      <div data-match="teams" hidden>
+        <table id="team-stats"></table>
+        <p><small>Shots on target are the ones that go in or need saving. Teams have about 12 shots a match, and 4 on target.</small></p>
+      </div>
+      <div data-match="players" hidden>
+        <table id="player-stats"></table>
+        <p><small>Shots: how many, then how many were on target. Passes: how many reached a teammate, out of how many tried.</small></p>
+      </div>
+      <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>👟 Assist</span> <span>★ Best player</span></p>
     </section>
 
     <section id="report" aria-live="polite" hidden data-in="match">
@@ -162,6 +177,7 @@
 
     <section id="squad" hidden data-in="club">
       <h2 id="squad-title"></h2>
+      <p id="squad-shape"></p>
       <p><label for="squad-club"><strong>Look at</strong></label> <select id="squad-club"></select></p>
       <div class="scroll"><table id="squad-table"></table></div>
       <p><small>Abl ability, Apps matches started (and times they came on late), Gls goals, Av average rating, Last their rating last match. Real people are marked (real). Pick any club here or in the league table.</small></p>
@@ -171,6 +187,57 @@
         <summary>Comings and goings this season</summary>
         <ul id="squad-moves"></ul>
       </details>
+    </section>
+
+    <section id="division" hidden data-in="world">
+      <h2>Around the league</h2>
+      <p><label for="division-pick"><strong>Look at</strong></label> <select id="division-pick"></select></p>
+      <h3 id="leaders-title">Season leaders</h3>
+      <div id="boards" class="pages" role="group" aria-label="Season leaders">
+        <button type="button" data-board="goals">Goals</button>
+        <button type="button" data-board="assists">Assists</button>
+        <button type="button" data-board="rating">Rating</button>
+        <button type="button" data-board="tackles">Tackles</button>
+      </div>
+      <table id="leaders"></table>
+      <p><small id="leaders-help"></small></p>
+      <h3 id="results-title"></h3>
+      <table id="results"></table>
+      <p><small>Pick a score to see that match.</small></p>
+    </section>
+
+    <section id="person" hidden data-in="player">
+      <p><button type="button" class="link" id="person-back">Back</button></p>
+      <h2 id="person-name"></h2>
+      <p id="person-about"></p>
+      <dl id="person-season"></dl>
+      <div id="person-honours">
+        <h3>Awards</h3>
+        <ul id="person-awards"></ul>
+      </div>
+      <div id="person-past">
+        <h3>Career</h3>
+        <div class="scroll"><table id="person-table"></table></div>
+        <p id="person-best"></p>
+      </div>
+      <p><small id="person-help"></small></p>
+    </section>
+
+    <section id="history" hidden data-in="history">
+      <p><a href="#/world">Back to the world</a></p>
+      <h2>History</h2>
+      <p id="history-none">The first champions and awards appear here when the season ends.</p>
+      <div id="history-season">
+        <p><label for="history-pick"><strong>Look at</strong></label> <select id="history-pick"></select></p>
+        <div id="history-divisions"></div>
+        <h3>Records</h3>
+        <table id="history-records"></table>
+        <h3>Hall of Fame</h3>
+        <table id="history-fame"></table>
+        <p><small>The best real players who have retired, by how many awards, Team of the Season places and Division 1 titles they won.</small></p>
+        <h3>Champions</h3>
+        <div class="scroll"><table id="history-champions"></table></div>
+      </div>
     </section>
 
     <section id="best" hidden data-in="world">
